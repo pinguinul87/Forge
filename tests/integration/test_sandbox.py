@@ -135,11 +135,14 @@ def test_other_processes_are_out_of_reach(python, workspace: Path) -> None:
         assert other.stdout is not None
         other.stdout.readline()
         spy = (
-            "import ctypes, os, sys, pathlib\n"
+            "import ctypes, sys, pathlib\n"
             "pid = int(sys.argv[1])\n"
             "if sys.platform == 'linux':\n"
-            "    files = [p for p in pathlib.Path('/proc').glob('[0-9]*/environ') if os.access(p, os.R_OK)]\n"
-            "    print([p.read_bytes() for p in files])\n"
+            "    for file in pathlib.Path('/proc').glob('[0-9]*/environ'):\n"
+            "        try:\n"
+            "            print(file.read_bytes())\n"
+            "        except OSError:\n"
+            "            pass  # the system protects this one\n"
             "else:\n"
             "    libc, size = ctypes.CDLL(None), ctypes.c_size_t(1 << 20)\n"
             "    buffer = ctypes.create_string_buffer(1 << 20)\n"
@@ -149,7 +152,9 @@ def test_other_processes_are_out_of_reach(python, workspace: Path) -> None:
         seen = subprocess.run([sys.executable, "-c", spy, str(other.pid)], capture_output=True, text=True)
         assert "secret-of-another-process" in seen.stdout, "the test can see it without the sandbox"
         access = Access(project=workspace, network=True, credentials=True)
-        assert "secret-of-another-process" not in python(spy, access, str(other.pid)).stdout
+        attempt = python(spy, access, str(other.pid))
+        assert attempt.ok, attempt.stderr
+        assert "secret-of-another-process" not in attempt.stdout
         python("import os, signal, sys; os.kill(int(sys.argv[1]), signal.SIGKILL)", access, str(other.pid))
         assert other.poll() is None
     finally:
