@@ -72,6 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--yes", action="store_true", help="ask nothing, and do only what the options say")
     setup.add_argument("--workspace", action="append", default=[], metavar="PATH")
     setup.add_argument("--client", action="append", default=[], choices=CLIENTS)
+    setup.add_argument("--tools", action="store_true", help="also install the programs that the agent uses")
     setup.set_defaults(run=_setup)
 
     commands.add_parser("serve", help="run the MCP server on stdio").set_defaults(run=_serve)
@@ -231,6 +232,13 @@ def _setup(arguments: argparse.Namespace) -> int:
     if not chosen:
         print("\nNo client was changed. For any MCP client, use this configuration:")
         print(clients.generic_config())
+
+    if not arguments.tools and interactive:
+        print("\nThe checks use programs such as Terraform, Ansible and Trivy. Your own installations are used first.")
+        question = "Download the others now, about 1 GB, only into the agent's directory? [y/N]: "
+        arguments.tools = input(question).strip().lower() in ("y", "yes")
+    if arguments.tools:
+        failed |= bool(_tools_install(argparse.Namespace(names=[])))
 
     report = diagnose()
     print(f"\n{render(report)}")

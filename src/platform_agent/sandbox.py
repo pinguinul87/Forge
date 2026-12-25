@@ -7,7 +7,6 @@ reach programs that would act for it. Without a stated need it has no network ei
 macOS has the sandbox built in. Linux needs bubblewrap. Without either, nothing runs, until the user turns this off.
 """
 
-import functools
 import os
 import subprocess
 import sys
@@ -50,6 +49,17 @@ _SYSCTL = (
 )  # fmt: skip
 
 
+# Ubuntu has a profile that allows bubblewrap to do its work, but does not turn it on.
+_PROFILE = "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict"
+_UBUNTU_FIX = (
+    "Ubuntu blocks bubblewrap until its own profile for it is turned on: sudo apt install apparmor-profiles && "
+    f"sudo cp {_PROFILE} /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+)
+
+
+_WORKING: set[tuple[str, ...]] = set()
+
+
 class SandboxError(Exception):
     """The program was not started, because it could not be isolated. Safe to show to the model."""
 
@@ -79,8 +89,9 @@ def problem() -> str | None:
     if sys.platform not in ("darwin", "linux"):
         return f"there is no support for {sys.platform}"
     if sys.platform == "linux" and _bubblewrap() is None:
-        return "bubblewrap is not installed. Most distributions have it in the package bubblewrap"
-    return _works(tuple(sandbox_command(["/usr/bin/true"], Access(project=Path("/usr")), Path("/usr"), ())))
+        return "bubblewrap is not installed. On Debian and Ubuntu: sudo apt install bubblewrap"
+    failed = _works(tuple(sandbox_command(["/usr/bin/true"], Access(project=Path("/usr")), Path("/usr"), ())))
+    return f"{failed}. {_UBUNTU_FIX}" if failed and _restricted_by_ubuntu() else failed
 
 
 def require() -> None:
@@ -178,7 +189,11 @@ def _bwrap(program: list[str], network: bool, paths: _Paths) -> list[str]:
     return [*command, "--", *program]
 
 
-@functools.cache
+def _restricted_by_ubuntu() -> bool:
+    setting = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+    return setting.exists() and setting.read_text().strip() == "1"
+
+
 def _bubblewrap() -> Path | None:
     # Not from PATH, which could name a program that isolates nothing.
     return next(
@@ -186,13 +201,18 @@ def _bubblewrap() -> Path | None:
     )
 
 
-@functools.cache
 def _works(command: tuple[str, ...]) -> str | None:
+    # Only success is remembered, so that a fix counts without restarting the AI client.
+    if command in _WORKING:
+        return None
     try:
         run = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as error:
         return str(error)
-    return None if run.returncode == 0 else run.stderr.strip()[-300:] or f"exit code {run.returncode}"
+    if run.returncode != 0:
+        return run.stderr.strip()[-300:] or f"exit code {run.returncode}"
+    _WORKING.add(command)
+    return None
 
 
 def _in_home(names: Iterable[str]) -> list[Path]:

@@ -98,7 +98,7 @@ class Knowledge:
                     except (KnowledgeError, OSError) as error:
                         unusable.append(str(error))
             for file in sorted((self._root / folder).rglob("TEMPLATE.md" if kind == "template" else "*.md")):
-                if not file.is_relative_to(custom):
+                if not file.is_relative_to(custom) and not _added_by_macos(file):
                     documents.append(self._load(kind, file))
         return documents, unusable
 
@@ -195,6 +195,11 @@ class Knowledge:
             raise KnowledgeError(f"{path}: {error}") from error
 
 
+def _added_by_macos(file: Path) -> bool:
+    """Copying a folder from a Mac can add these. They are not text."""
+    return file.name == ".DS_Store" or file.name.startswith("._")
+
+
 def custom_files(folder: Path) -> list[Path]:
     """The runbooks in a folder and its subfolders. A cloned repository also has a README and hidden folders."""
     return [
@@ -243,7 +248,9 @@ def _parse(text: str) -> tuple[dict[str, Any], str]:
 def _attached(folder: Path) -> str:
     """The files of a template, so that one call returns all of it."""
     files = [
-        file for file in sorted(folder.rglob("*")) if file.is_file() and file.name not in ("TEMPLATE.md", ".DS_Store")
+        file
+        for file in sorted(folder.rglob("*"))
+        if file.is_file() and file.name != "TEMPLATE.md" and not _added_by_macos(file)
     ]
     return "".join(
         f"\n\n## File `{file.relative_to(folder).as_posix()}`\n\n```\n{file.read_text(encoding='utf-8').rstrip()}\n```"

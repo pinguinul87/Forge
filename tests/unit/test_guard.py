@@ -179,3 +179,15 @@ def test_person_turns_the_sandbox_off_and_on(config: Config, monkeypatch: pytest
     assert not load_config().sandbox
     assert main(["sandbox", "on"]) == 0
     assert load_config().sandbox
+
+
+def test_ubuntu_gets_the_commands_that_fix_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    from platform_agent import sandbox
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(sandbox, "_bubblewrap", lambda: Path("/usr/bin/bwrap"))
+    monkeypatch.setattr(sandbox, "_works", lambda command: "Permission denied")
+    monkeypatch.setattr(sandbox, "_restricted_by_ubuntu", lambda: True)
+    assert "sudo apt install apparmor-profiles" in str(sandbox.problem())
+    monkeypatch.setattr(sandbox, "_restricted_by_ubuntu", lambda: False)
+    assert sandbox.problem() == "Permission denied"

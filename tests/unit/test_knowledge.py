@@ -97,3 +97,14 @@ def test_document_without_frontmatter_is_a_named_error(root: Path) -> None:
     (root / "runbooks/broken.md").write_text("# no frontmatter")
     with pytest.raises(KnowledgeError, match=r"runbooks/broken\.md"):
         Knowledge(root).documents()
+
+
+def test_files_that_macos_adds_to_a_copy_are_ignored(root: Path) -> None:
+    write(root, "templates/service/TEMPLATE.md", "service", "A service", "Copy it.")
+    (root / "templates/service/.dockerignore").write_text(".git\n")
+    for folder in ("skills/docker/._SKILL.md", "templates/service/._TEMPLATE.md", "templates/service/._.dockerignore"):
+        (root / folder).write_bytes(b"\x00\x05\x16\x07\xa3")
+    knowledge = Knowledge(root)
+    assert [skill.name for skill in knowledge.skills()] == ["docker", "terraform"]
+    template = knowledge.document("templates/service/TEMPLATE.md")
+    assert ".dockerignore" in template.content and "._" not in template.content

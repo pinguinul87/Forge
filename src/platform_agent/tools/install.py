@@ -34,6 +34,12 @@ def available() -> list[str]:
     return sorted([*load_manifest(), *_PYTHON_TOOLS])
 
 
+def installer_of(program: str) -> str | None:
+    """The name to install to get this program, if this package can install it."""
+    owner = next((name for name, commands in _PYTHON_TOOLS.items() if program in commands), program)
+    return owner if owner in available() else None
+
+
 def platform_key() -> str:
     machine = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
     return f"{sys.platform}-{machine}"

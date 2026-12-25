@@ -48,12 +48,13 @@ jobs:
         run: >
           trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1
           --file-patterns 'pip:requirements.*\.lock$' .
-      - name: Install the sandbox, and let it create namespaces as other distributions do
+      - name: Prepare Linux as the README says
         if: success() || failure()
         run: |
           sudo apt-get update --quiet=2
-          sudo apt-get install --quiet=2 bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install --quiet=2 bubblewrap apparmor-profiles
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
           platform-agent sandbox
       - name: Security properties of the server
         if: success() || failure()

@@ -213,6 +213,6 @@ def render(report: Report) -> str:
     lines += [f"  {marks[check.status]}  {check.name}: {check.detail}" for check in report.checks]
     lines += ["", "Tools found"]
     lines += [f"  {tool.name}: {tool.version}" for tool in report.tools if tool.version] or ["  none"]
-    lines += ["", "Not installed (all optional, and the related checks are inactive)"]
+    lines += ["", f"Not installed. Their checks are inactive. To install most of them: {COMMAND} tools install"]
     lines += [f"  {tool.name}: {tool.purpose}" for tool in report.tools if not tool.version] or ["  none"]
     return "\n".join(lines)

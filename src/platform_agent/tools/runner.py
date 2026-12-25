@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import IO
 
 from platform_agent import COMMAND, sandbox
+from platform_agent.tools.install import installer_of
 
 MAX_OUTPUT = 50 * 1024 * 1024
 _GRACE_SECONDS = 15
@@ -31,8 +32,10 @@ _NO_TELEMETRY = {
     "CLOUDSDK_CORE_DISABLE_FILE_LOGGING": "true",
 }
 
-# Too large, and too tied to the user's own sign-in, for this package to install.
+# Too large, or too tied to the user's own system and sign-in, for this package to install.
 _INSTALL_GUIDES = {
+    "docker": "https://docs.docker.com/get-started/get-docker/",
+    "tofu": "https://opentofu.org/docs/intro/install/",
     "gcloud": "https://cloud.google.com/sdk/docs/install",
     "az": "https://learn.microsoft.com/cli/azure/install-azure-cli",
 }
@@ -88,9 +91,10 @@ class Runner:
             raise ValueError("An empty prefix would pass every variable of this process, with its secrets.")
         program = self.find(name)
         if program is None:
+            if installer := installer_of(name):
+                raise ToolMissing(f"{name} is not installed. The user can run: {COMMAND} tools install {installer}")
             guide = _INSTALL_GUIDES.get(name)
-            how = f"follow {guide}" if guide else f"run: {COMMAND} tools install {name}"
-            raise ToolMissing(f"{name} is not installed. The user can {how}")
+            raise ToolMissing(f"{name} is not installed." + (f" The user can follow {guide}" if guide else ""))
         environment = {
             key: value for key, value in os.environ.items() if key in _BASE_ENV or key.startswith(("LC_", *pass_env))
         }

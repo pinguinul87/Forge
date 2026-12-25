@@ -18,9 +18,14 @@ if [ -z "$python" ]; then
   exit 1
 fi
 
-if ! .venv/bin/python -c "$supported" 2>/dev/null; then
+# Without pip it is one that could not be completed, for example because python3-venv was missing.
+if ! .venv/bin/python -c "$supported" 2>/dev/null || ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
   echo "Creating .venv with $("$python" --version)"
-  "$python" -m venv --clear .venv
+  if ! "$python" -m venv --clear .venv; then
+    echo "Python could not create a virtual environment. On Debian and Ubuntu: sudo apt install python3-venv" >&2
+    echo "Then run ./setup.sh again." >&2
+    exit 1
+  fi
 fi
 
 echo "Installing pinned dependencies"

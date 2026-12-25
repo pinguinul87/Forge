@@ -13,15 +13,32 @@ The model comes from your AI client. This project needs no Anthropic or OpenAI A
 
 ## Install
 
-You need macOS or Linux, Git, and Python 3.11 or newer. On Linux also install [bubblewrap](https://github.com/containers/bubblewrap), for example with `sudo apt install bubblewrap`: without it, the Terraform and Ansible tools [refuse to run](#what-runs-code).
+You need macOS or Linux, Git, and Python 3.11 or newer. **On Linux, first install:**
+
+```bash
+sudo apt install git python3-venv bubblewrap   # Debian and Ubuntu
+sudo dnf install git python3 bubblewrap        # Fedora
+```
+
+[bubblewrap](https://github.com/containers/bubblewrap) isolates code of your projects. Without it, the Terraform and Ansible tools [refuse to run](#what-runs-code). Ubuntu 24.04 and newer block it until you turn on the profile that Ubuntu provides for it:
+
+```bash
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+On Windows, WSL 2 with one of these systems should work, but has not been tested.
 
 ```bash
 git clone https://github.com/pinguinul87/Forge.git
 cd Forge
-./setup.sh
+./setup.sh           # asks what to connect and install
 ```
 
-Setup creates a virtual environment in the repository, asks which project directory to approve, which AI clients to connect and whether [their own shell should ask first](#the-shell-of-your-client), and then checks the result. Existing client files are backed up first. You can run it again at any time.
+Setup creates a virtual environment in the repository, asks which project directory to approve, which AI clients to connect, whether [their own shell should ask first](#the-shell-of-your-client), and whether to download the programs that the tools use. Then it checks the result. Existing client files are backed up first.
+
+To check the installation later, run `.venv/bin/platform-agent doctor`: it names what is missing, with the command that fixes it. To update, run `git pull && ./setup.sh`. After moving the folder, run setup again and connect your clients with `client add <name> --replace`, because they store its path.
 
 Restart your AI client, open your project and ask:
 
@@ -68,7 +85,7 @@ This recognises the documented ways to run something during a plan. It does not 
 
 Files that tools create: `.terraform/`, `.terraform.lock.hcl`, and what a plan itself writes, such as archives.
 
-A tool whose program is missing says so. Your own installations are used first. To install the rest into the agent's data directory, from official releases with pinned checksums:
+A tool whose program is missing says so. Your own installations are used first. To install the rest into the agent's data directory, about 1 GB from official releases with pinned checksums:
 
 ```bash
 .venv/bin/platform-agent tools install
@@ -208,6 +225,7 @@ Reports can be wrong or missing. Every call names its operation, so tasks that r
 
 | Integration | Tested with | Not tested |
 |---|---|---|
+| Installation | macOS 14, Ubuntu 24.04, Debian 13 and Fedora 43, each from a fresh copy and as a normal user | Windows with WSL 2 |
 | Terraform, Ansible, Kubernetes, Docker | The real programs, and a local cluster | OpenTofu, real cloud providers |
 | Sandbox | Attempts to break out, on macOS 14 and Debian 13 | Signing in to a real cloud from inside it, for example with SSO |
 | AWS | The real AWS CLI against the [Floci](https://github.com/floci-io/floci) simulator | A real AWS account, SSO sign-in |
@@ -267,6 +285,8 @@ Some tests need more, and are skipped without it:
 | GCP, Azure | `PLATFORM_AGENT_TEST_GCP_ENDPOINT` and `PLATFORM_AGENT_TEST_AZURE_ENDPOINT`: see `tests/integration/test_gcp_azure_simulator.py` |
 | Collector template | `PLATFORM_AGENT_TEST_OTELCOL`: path of an `otelcol-contrib` program |
 | Terraform templates | `PLATFORM_AGENT_TEST_PROVIDERS`: a folder for the AWS provider, about 800 MB |
+
+`tests/smoke.py` checks an installation instead of the code: it starts the server with the configuration that clients get, and uses its tools. CI runs it after `setup.sh`, on Ubuntu and macOS.
 
 The command that regenerates each lock file is in its header.
 

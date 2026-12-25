@@ -29,12 +29,13 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - &sandbox
-        name: Install the sandbox, and let it create namespaces as other distributions do
+        name: Prepare Linux as the README says
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update --quiet=2
-          sudo apt-get install --quiet=2 bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install --quiet=2 python3-venv bubblewrap apparmor-profiles
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
       - run: python -m pip install --require-hashes -r requirements-dev.lock
       - run: python -m pip install --no-deps --no-build-isolation --editable .
       - run: ruff check .
@@ -111,9 +112,14 @@ jobs:
           python-version: "3.13"
       - if: runner.os == 'Linux'
         run: shellcheck setup.sh
+      - *sandbox
       - name: Set up twice, because running it again must be safe
         run: |
           mkdir -p "$RUNNER_TEMP/project"
           ./setup.sh --yes --workspace "$RUNNER_TEMP/project" --client codex --client copilot
           ./setup.sh --yes --client codex --client copilot
           .venv/bin/platform-agent doctor
+      - name: Use the installation like an AI client
+        run: |
+          .venv/bin/platform-agent tools install terraform ansible
+          .venv/bin/python tests/smoke.py .venv/bin/platform-agent "$RUNNER_TEMP/project"

@@ -73,7 +73,7 @@ def test_huge_output_is_cut_and_marked(runner: Runner, monkeypatch: pytest.Monke
 
 
 def test_missing_tool_says_how_to_install_it(runner: Runner, monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(ToolMissing, match="platform-agent tools install trivy"):
+    with pytest.raises(ToolMissing, match=r"platform-agent'? tools install trivy"):
         monkeypatch.setenv("PATH", "")
         monkeypatch.setattr("platform_agent.tools.runner.EXTRA_DIRS", ())
         runner.run("trivy")
@@ -104,3 +104,22 @@ def test_stdin_is_closed_so_prompts_cannot_hang(runner: Runner) -> None:
 def test_programs_are_told_not_to_report_their_use(runner: Runner) -> None:
     result = run(runner, "import os; print(os.environ['AZURE_CORE_COLLECT_TELEMETRY'])")
     assert result.stdout.strip() == "false"
+
+
+@pytest.mark.parametrize(
+    ("program", "advice"),
+    [
+        ("ansible-playbook", "tools install ansible"),
+        ("terraform", "tools install terraform"),
+        ("docker", "https://docs.docker.com"),
+        ("tofu", "https://opentofu.org"),
+        ("gcloud", "https://cloud.google.com"),
+    ],
+)
+def test_advice_for_a_missing_program_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str, advice: str
+) -> None:
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr("platform_agent.tools.runner.EXTRA_DIRS", ())
+    with pytest.raises(ToolMissing, match=rf"{advice}\S*$"):
+        Runner(tmp_path / "none").run(program)

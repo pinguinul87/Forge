@@ -18,7 +18,7 @@ def test_approved_root_and_its_subdirectories_are_accepted(tmp_path: Path) -> No
 
 def test_rejection_tells_the_human_how_to_approve(tmp_path: Path) -> None:
     (tmp_path / "other").mkdir()
-    with pytest.raises(WorkspaceError, match="platform-agent workspace add"):
+    with pytest.raises(WorkspaceError, match=r"platform-agent'? workspace add"):
         resolve_workspace(str(tmp_path / "other"), [])
 
 

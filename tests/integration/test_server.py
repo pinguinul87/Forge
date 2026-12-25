@@ -1,6 +1,7 @@
 """Behaviour an AI client sees through MCP."""
 
 import json
+import shlex
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -40,7 +41,7 @@ async def test_guidance_reports_workspaces(agent, workspace: Path) -> None:
     guidance = await agent("agent_get_guidance")
     assert guidance["approved_workspaces"] == [str(workspace)]
     assert "Skills" in guidance["guidance"]
-    assert Path(guidance["terminal_command"]).is_absolute()
+    assert Path(shlex.split(guidance["terminal_command"])[0]).is_absolute()
 
 
 async def test_skill_then_runbook_can_be_loaded(agent) -> None:
@@ -151,7 +152,7 @@ async def test_secrets_never_reach_disk(agent, config: Config, workspace: Path) 
 
 async def test_work_outside_approved_workspaces_is_refused(agent, tmp_path: Path) -> None:
     message = await agent.error("agent_start_operation", workspace=str(tmp_path), request="x", domains=["other"])
-    assert "platform-agent workspace add" in message
+    assert " workspace add " in message
 
 
 async def test_newly_approved_workspace_works_without_a_restart(agent, config: Config, tmp_path: Path) -> None:
