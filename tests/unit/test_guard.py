@@ -181,13 +181,17 @@ def test_person_turns_the_sandbox_off_and_on(config: Config, monkeypatch: pytest
     assert load_config().sandbox
 
 
-def test_ubuntu_gets_the_commands_that_fix_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ubuntu_gets_the_commands_that_fix_the_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from platform_agent import sandbox
 
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(sandbox, "_bubblewrap", lambda: Path("/usr/bin/bwrap"))
     monkeypatch.setattr(sandbox, "_works", lambda command: "Permission denied")
     monkeypatch.setattr(sandbox, "_restricted_by_ubuntu", lambda: True)
-    assert "sudo apt install apparmor-profiles" in str(sandbox.problem())
+    profile = tmp_path / "bwrap-userns-restrict"
+    monkeypatch.setattr(sandbox, "_PROFILE", profile)
+    assert "turned on: sudo apt install apparmor-profiles && sudo cp" in str(sandbox.problem())
+    profile.touch()  # Ubuntu 26.04 has it there, but nothing in the package that 24.04 needs
+    assert str(sandbox.problem()).endswith(f"turned on: sudo apparmor_parser -r {profile}")
     monkeypatch.setattr(sandbox, "_restricted_by_ubuntu", lambda: False)
     assert sandbox.problem() == "Permission denied"

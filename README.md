@@ -20,7 +20,7 @@ sudo apt install git python3-venv bubblewrap   # Debian and Ubuntu
 sudo dnf install git python3 bubblewrap        # Fedora
 ```
 
-[bubblewrap](https://github.com/containers/bubblewrap) isolates code of your projects. Without it, the Terraform and Ansible tools [refuse to run](#what-runs-code). Ubuntu 24.04 and newer block it until you turn on the profile that Ubuntu provides for it:
+[bubblewrap](https://github.com/containers/bubblewrap) isolates code of your projects. Without it, the Terraform and Ansible tools [refuse to run](#what-runs-code). **Only Ubuntu 24.04** also blocks it until you turn on the profile that Ubuntu provides for it. Ubuntu 26.04 needs no such step.
 
 ```bash
 sudo apt install apparmor-profiles
@@ -90,6 +90,8 @@ A tool whose program is missing says so. Your own installations are used first. 
 ```bash
 .venv/bin/platform-agent tools install
 ```
+
+The first security scan also downloads Trivy's vulnerability database, which takes about 2 GB on disk.
 
 Docker, `gcloud` and `az` are not included. Terraform is under the [Business Source License](https://www.hashicorp.com/en/bsl). OpenTofu is used instead when it is the one you have installed.
 
@@ -225,7 +227,7 @@ Reports can be wrong or missing. Every call names its operation, so tasks that r
 
 | Integration | Tested with | Not tested |
 |---|---|---|
-| Installation | macOS 14, Ubuntu 24.04, Debian 13 and Fedora 43, each from a fresh copy and as a normal user | Windows with WSL 2 |
+| Installation | macOS 14, Ubuntu 24.04 and 26.04, Debian 13 and Fedora 43, each from a fresh copy and as a normal user | Windows with WSL 2 |
 | Terraform, Ansible, Kubernetes, Docker | The real programs, and a local cluster | OpenTofu, real cloud providers |
 | Sandbox | Attempts to break out, on macOS 14 and Debian 13 | Signing in to a real cloud from inside it, for example with SSO |
 | AWS | The real AWS CLI against the [Floci](https://github.com/floci-io/floci) simulator | A real AWS account, SSO sign-in |

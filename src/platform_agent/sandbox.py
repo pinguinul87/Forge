@@ -49,13 +49,12 @@ _SYSCTL = (
 )  # fmt: skip
 
 
-# Ubuntu has a profile that allows bubblewrap to do its work, but does not turn it on.
-_PROFILE = "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict"
-_UBUNTU_FIX = (
-    "Ubuntu blocks bubblewrap until its own profile for it is turned on: sudo apt install apparmor-profiles && "
-    f"sudo cp {_PROFILE} /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+# Ubuntu has a profile that allows bubblewrap to do its work. Version 24.04 does not turn it on, 26.04 does.
+_PROFILE = Path("/etc/apparmor.d/bwrap-userns-restrict")
+_INSTALL_PROFILE = (
+    "sudo apt install apparmor-profiles && "
+    "sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && "
 )
-
 
 _WORKING: set[tuple[str, ...]] = set()
 
@@ -91,7 +90,10 @@ def problem() -> str | None:
     if sys.platform == "linux" and _bubblewrap() is None:
         return "bubblewrap is not installed. On Debian and Ubuntu: sudo apt install bubblewrap"
     failed = _works(tuple(sandbox_command(["/usr/bin/true"], Access(project=Path("/usr")), Path("/usr"), ())))
-    return f"{failed}. {_UBUNTU_FIX}" if failed and _restricted_by_ubuntu() else failed
+    if failed and _restricted_by_ubuntu():
+        fix = f"{'' if _PROFILE.exists() else _INSTALL_PROFILE}sudo apparmor_parser -r {_PROFILE}"
+        return f"{failed}. Ubuntu blocks bubblewrap until its own profile for it is turned on: {fix}"
+    return failed
 
 
 def require() -> None:
