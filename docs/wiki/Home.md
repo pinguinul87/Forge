@@ -25,13 +25,17 @@ That is a real answer from a real cluster. Read [the whole case](Example-Crashin
 |---|---|
 | Try it in ten minutes, without a cloud account | [Getting started](Getting-started) |
 | See it work on an incident | [Example: a crashing pod](Example-Crashing-pod) |
+| See it plan and price infrastructure | [Example: an AWS network](Example-AWS-network) |
+| See it review a repository | [Example: a leaked secret](Example-Leaked-secret) |
+| Know what it can do without you | [How approval works](How-approval-works) and [Security model](Security-model) |
+| Teach it about your own systems | [Write your own runbook](Write-your-own-runbook) |
 | Fix something that does not work | [Troubleshooting](Troubleshooting) |
 | Look up a tool, a command or a limit | [README](https://github.com/pinguinul87/Forge#readme) |
 
 ## What it will not do
 
 - **Apply changes.** No tool runs `terraform apply`, `kubectl apply` or anything like them.
-- **Approve its own requests.** Approval happens in your terminal, with a command that refuses to run inside an AI client.
+- **Approve its own requests.** Approval happens in your terminal, with a command that refuses to run inside an AI client. [How approval works](How-approval-works) explains why.
 - **Watch your client's own shell.** Forge cannot see it. You can [make the client ask first](https://github.com/pinguinul87/Forge#the-shell-of-your-client), and credentials that can only read are the limit that holds.
 
 Checking a project can still mean running its code, for example a Terraform provider. Forge does that in a sandbox. [What runs code](https://github.com/pinguinul87/Forge#what-runs-code) lists every case.

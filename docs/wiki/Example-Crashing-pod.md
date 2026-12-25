@@ -80,6 +80,10 @@ Forge searched its history for the earlier investigation, checked the cluster ag
 
 This is the behaviour Forge is built for: say what is confirmed, say what is not, and name the check that would settle it. With [Prometheus connected](https://github.com/pinguinul87/Forge#connect-clouds-prometheus-and-splunk) it could also have looked at the error rate.
 
+## The next time
+
+The same incident became [a runbook of our own](Write-your-own-runbook). In a later session it answered in ten seconds, and stopped somebody who was about to roll back.
+
 ## Repeat it
 
 You need Docker, [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation), `kubectl`, and a [folder that Forge may work in](Getting-started#2-make-a-project).

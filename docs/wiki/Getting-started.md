@@ -112,6 +112,7 @@ In `~/forge-demo`, run `terraform destroy`. If your terminal does not find `terr
 
 ## Next
 
-- See Forge [investigate a crashing pod](Example-Crashing-pod).
+- See Forge [investigate a crashing pod](Example-Crashing-pod), or [plan and price a network](Example-AWS-network).
+- Read [how approval works](How-approval-works), before you use it on something that matters.
 - Approve a real project with `workspace add`, and start with something that only reads: *"Use Forge. Review this repository for security problems and single points of failure."*
 - [Connect AWS, GCP, Azure, Prometheus or Splunk](https://github.com/pinguinul87/Forge#connect-clouds-prometheus-and-splunk), with credentials that can only read.
