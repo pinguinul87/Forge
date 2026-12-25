@@ -39,7 +39,8 @@ def kubectl(config: Config, monkeypatch: pytest.MonkeyPatch) -> Path:
         f"  *--output=json*) cat '{folder}/pod.json' ;;\n  *) echo ok ;;\nesac\n"
     )
     script.chmod(0o755)
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # First, because some machines have a real kubectl in /usr/bin.
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
     monkeypatch.setattr("platform_agent.tools.runner.EXTRA_DIRS", ())
     return calls
 

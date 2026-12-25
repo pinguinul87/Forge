@@ -237,6 +237,7 @@ class TestAzure:
 
 
 async def test_missing_program_is_explained(agent, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(folder / "empty"))
     monkeypatch.setattr("platform_agent.tools.runner.EXTRA_DIRS", ())
     assert "cloud.google.com/sdk" in await agent.error("gcp_identity")
     assert "learn.microsoft.com" in await agent.error("azure_identity")
