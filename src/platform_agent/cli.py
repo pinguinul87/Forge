@@ -5,6 +5,8 @@ import difflib
 import getpass
 import os
 import re
+import shlex
+import shutil
 import sys
 from collections.abc import Callable, Sequence
 from functools import partial
@@ -376,6 +378,11 @@ def _approve_request(arguments: argparse.Namespace) -> int:
         print("If the files changed after this request, the agent has to ask again.")
         return 0
     print(f"\nApproved until {decided.valid_until}. Now run this yourself:\n\n  {visible(decided.command)}\n")
+    installed = load_config().tools_dir / "bin"
+    words = decided.command.split()
+    if missing := [n for n in words if not shutil.which(n) and "/" not in n and shutil.which(n, path=str(installed))]:
+        print(f"{missing[0]} is not on the PATH of this terminal, only in the agent's directory. First run:\n")
+        print(f'  export PATH="$PATH":{shlex.quote(str(installed))}\n')
     print("Check first which account, project or cluster this terminal uses: it may differ from what the agent saw.")
     print("Then tell the agent what happened, so that it can verify and record the result.")
     return 0

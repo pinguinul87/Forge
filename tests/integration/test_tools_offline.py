@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -154,6 +156,23 @@ class TestApproval:
         assert REQUEST["command"] in capsys.readouterr().out
         state = await agent("agent_get_approval", approval_id=approval_id)
         assert state["approval"]["status"] == "approved"
+
+    async def test_person_learns_how_to_run_a_program_that_only_the_agent_has(
+        self, approval_id: str, config: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        installed = config.tools_dir / "bin"
+        installed.mkdir(parents=True, exist_ok=True)
+        for name in ("kubectl", "trivy"):
+            (installed / name).write_text("#!/bin/sh\n")
+            (installed / name).chmod(0o755)
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setattr("builtins.input", lambda _: "staging")
+        assert main(["approve", approval_id]) == 0
+        printed = capsys.readouterr().out
+        assert "kubectl is not on the PATH of this terminal" in printed
+        assert "trivy" not in printed
+        path = re.search(r'^  export PATH="\$PATH":(.+)$', printed, re.MULTILINE)
+        assert path and shlex.split(path[1]) == [str(installed)]
 
     async def test_denial(self, agent, approval_id: str) -> None:
         assert main(["deny", approval_id]) == 0
