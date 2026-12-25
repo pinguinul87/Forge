@@ -50,4 +50,8 @@ The history stays in `~/.platform-engineering-agent`, readable only by you. Terr
 3. Add [the rules for your client's shell](https://github.com/pinguinul87/Forge#the-shell-of-your-client), and leave its permission prompts on.
 4. Read the command before you approve it.
 
-Found a way around any of this? [Open an issue](https://github.com/pinguinul87/Forge/issues/new). If it could harm others, leave the details out of it at first.
+## Report a vulnerability
+
+Found a way around any of this? [Report it privately](https://github.com/pinguinul87/Forge/security/advisories/new). You need a GitHub account, and only the maintainers see the report. Please do not open a public issue for it.
+
+Say what you did, what happened, and on which system and version. Leave out real credentials and data of your own systems.
