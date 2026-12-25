@@ -165,7 +165,7 @@ class TestApproval:
         for name in ("kubectl", "trivy"):
             (installed / name).write_text("#!/bin/sh\n")
             (installed / name).chmod(0o755)
-        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setenv("PATH", str(config.data_dir))  # some systems have kubectl in /usr/bin
         monkeypatch.setattr("builtins.input", lambda _: "staging")
         assert main(["approve", approval_id]) == 0
         printed = capsys.readouterr().out

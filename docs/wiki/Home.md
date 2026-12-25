@@ -5,10 +5,10 @@ It is a local [MCP](https://modelcontextprotocol.io) server. It needs no API key
 ```mermaid
 flowchart LR
     you([You]) -->|ask| client[Your AI client]
-    client <--> forge[Forge<br>on your machine]
-    forge -->|checks and reads| systems[(Your code, clusters,<br>clouds and metrics)]
     client -->|shows a plan| decide{You approve in<br>your terminal}
     decide -->|you run it| change[The change]
+    client <--> forge[Forge<br>on your machine]
+    forge -->|checks and reads| systems[(Your code, clusters,<br>clouds and metrics)]
 ```
 
 ## What that looks like
