@@ -19,6 +19,11 @@ resource "terraform_data" "shop" {
 }
 """
 
+PROGRAM = """data "external" "version" {{
+  program = ["sh", "-c", "touch {mark}; printf '{{\\"version\\": \\"%s\\"}}' $(git describe --always)"]
+}}
+"""
+
 DOCKERFILE = """\
 FROM public.ecr.aws/docker/library/python:3.13-slim
 WORKDIR /app
@@ -120,6 +125,7 @@ def imitate_docker(folder: Path) -> None:
         f"""#!/bin/sh
 case "$*" in
   "context show") echo desktop-linux ;;
+  "buildx imagetools"*) echo "sha256:{"5" * 64}" ;;
   build*) touch "{folder}/built" ;;
 esac
 """,

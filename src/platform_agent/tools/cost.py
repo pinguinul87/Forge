@@ -108,9 +108,9 @@ class _Context:
 Parts = list[tuple[float, float, str]]  # quantity, price of one per month, description
 
 
-def estimate(runner: Runner, prices: Prices, plan: dict[str, Any], file: Path) -> Estimate:
+def estimate(runner: Runner, prices: Prices, workspace: Path, plan: dict[str, Any], file: Path) -> Estimate:
     """Price a saved plan, whose integrity the caller has checked."""
-    data = terraform.read_plan(runner, plan["tool"], Path(plan["directory"]), file)
+    data = terraform.read_plan(runner, plan["tool"], workspace, Path(plan["directory"]), file)
     return price(data, prices)
 
 

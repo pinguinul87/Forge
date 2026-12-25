@@ -213,8 +213,12 @@ def fingerprint(directory: Path, **call: object) -> str:
                 f"{directory} has more than {_MAX_FILES} files, too many to approve their exact content. Use a "
                 "smaller directory, or ask the user to run this themselves."
             )
-    text = json.dumps([str(directory), call, marks], sort_keys=True)
-    return hashlib.sha256(text.encode()).hexdigest()
+    return fingerprint_call(**call, directory=str(directory), content=marks)
+
+
+def fingerprint_call(**call: object) -> str:
+    """Identify a call by its arguments alone, when these already identify what runs."""
+    return hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
 
 
 def file_checksum(path: Path) -> str:

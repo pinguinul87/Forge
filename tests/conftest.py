@@ -1,7 +1,8 @@
 import os
 import subprocess
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
@@ -24,6 +25,15 @@ def private_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     # Docker keeps the address of its server there.
     monkeypatch.setenv("DOCKER_CONFIG", os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")))
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture
+def home(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """For tests of the sandbox."""
+    # Like a real one, not below /tmp, which is replaced as a whole on Linux.
+    with TemporaryDirectory(dir="/var/tmp") as folder:
+        monkeypatch.setenv("HOME", folder)
+        yield Path(folder)
 
 
 @pytest.fixture

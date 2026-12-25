@@ -7,11 +7,12 @@ import signal
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO
 
-from platform_agent import COMMAND
+from platform_agent import COMMAND, sandbox
 
 MAX_OUTPUT = 50 * 1024 * 1024
 _GRACE_SECONDS = 15
@@ -49,6 +50,7 @@ class Run:
     stderr: str
     duration_ms: int
     truncated: bool = False
+    isolated: bool = False
 
     @property
     def timed_out(self) -> bool:
@@ -60,8 +62,10 @@ class Run:
 
 
 class Runner:
-    def __init__(self, managed_bin: Path) -> None:
+    def __init__(self, managed_bin: Path, isolate: Callable[[], bool] = lambda: True) -> None:
+        """isolate tells whether the user wants programs with an access to run in the sandbox."""
         self._managed_bin = managed_bin
+        self._isolate = isolate
 
     def find(self, name: str) -> str | None:
         return shutil.which(name, path=self._path())
@@ -74,8 +78,12 @@ class Runner:
         timeout: float = 60,
         pass_env: tuple[str, ...] = (),
         env: dict[str, str] | None = None,
+        access: sandbox.Access | None = None,
     ) -> Run:
-        """Run a program. It sees the basic variables, and those that start with an entry of pass_env."""
+        """Run a program. It sees the basic variables, and those that start with an entry of pass_env.
+
+        Give an access when the program can run code of the project. It then runs in the sandbox, with nothing more.
+        """
         if "" in pass_env:
             raise ValueError("An empty prefix would pass every variable of this process, with its secrets.")
         program = self.find(name)
@@ -87,43 +95,65 @@ class Runner:
             key: value for key, value in os.environ.items() if key in _BASE_ENV or key.startswith(("LC_", *pass_env))
         }
         environment |= {**_NO_TELEMETRY, "PATH": self._path(), **(env or {})}
-        started = time.monotonic()
-        # Temporary files instead of pipes: no deadlock on large output, and nothing remains on disk.
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            process = subprocess.Popen(
-                [program, *args],
-                cwd=cwd,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-                start_new_session=True,
-            )
-            exit_code: int | None
-            try:
-                exit_code = process.wait(timeout)
-            except subprocess.TimeoutExpired:
-                exit_code = None
-            finally:
-                _stop_group(process)
-            stdout, cut_out = _read(out)
-            stderr, cut_err = _read(err)
-        duration = round((time.monotonic() - started) * 1000)
-        return Run(exit_code, stdout, stderr, duration, truncated=cut_out or cut_err)
+        if access is not None and self._isolate():
+            sandbox.require()
+            data = self._managed_bin.parent.parent
+            private = [data / name for name in ("config", "memory", "logs")]
+            with tempfile.TemporaryDirectory(prefix="forge-", ignore_cleanup_errors=True) as temporary:
+                command = sandbox.sandbox_command([program, *args], access, Path(temporary), private)
+                run = _execute(command, cwd, {**environment, "TMPDIR": temporary}, timeout)
+            return replace(run, isolated=True)
+        return _execute([program, *args], cwd, environment, timeout)
 
     def _path(self) -> str:
         current = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
         return os.pathsep.join(dict.fromkeys([*current, *map(str, EXTRA_DIRS), str(self._managed_bin)]))
 
 
+def _execute(command: list[str], cwd: Path | None, environment: dict[str, str], timeout: float) -> Run:
+    started = time.monotonic()
+    # Temporary files instead of pipes: no deadlock on large output, and nothing remains on disk.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            start_new_session=True,
+        )
+        exit_code: int | None
+        try:
+            exit_code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            exit_code = None
+        finally:
+            _stop_group(process)
+        stdout, cut_out = _read(out)
+        stderr, cut_err = _read(err)
+    duration = round((time.monotonic() - started) * 1000)
+    return Run(exit_code, stdout, stderr, duration, truncated=cut_out or cut_err)
+
+
 def _stop_group(process: subprocess.Popen[bytes]) -> None:
     """Stop the program and its children. Ask first, so Terraform can release its state lock."""
     if process.poll() is None:
         _signal(process, signal.SIGTERM)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(_GRACE_SECONDS)
+        deadline = time.monotonic() + _GRACE_SECONDS
+        # The sandbox can end before the program in it does.
+        while time.monotonic() < deadline and (process.poll() is None or _group_exists(process)):
+            time.sleep(0.05)
     _signal(process, signal.SIGKILL)
     process.wait()
+
+
+def _group_exists(process: subprocess.Popen[bytes]) -> bool:
+    try:
+        os.killpg(process.pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 def _signal(process: subprocess.Popen[bytes], number: signal.Signals) -> None:

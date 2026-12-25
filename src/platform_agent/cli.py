@@ -1,6 +1,7 @@
 """The platform-agent command."""
 
 import argparse
+import difflib
 import getpass
 import os
 import re
@@ -12,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from platform_agent import COMMAND, __version__, clients
+from platform_agent import COMMAND, __version__, clients, guard, sandbox
 from platform_agent.clients import CLIENTS, LABELS, ClientError
 from platform_agent.config import Config, ConfigError, Source, load_config, save_config, write_private
 from platform_agent.doctor import diagnose, render
@@ -44,6 +45,9 @@ _AGENT_VARIABLES = (
     "COPILOT_CLI",
     "GEMINI_CLI",
 )
+
+
+_HEADERS = ("---", "+++")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -92,6 +96,19 @@ def _parser() -> argparse.ArgumentParser:
     add.set_defaults(run=_client_add)
     show = actions.add_parser("show", help="print the configuration for any other MCP client")
     show.set_defaults(run=_client_show)
+
+    rules = commands.add_parser("guard", help="make an AI client ask before commands that change infrastructure")
+    actions = rules.add_subparsers(required=True, metavar="action")
+    for name, text in (("add", "show the rules and add them"), ("remove", "remove them")):
+        action = actions.add_parser(name, help=text)
+        action.add_argument("client", choices=CLIENTS)
+        action.add_argument("--yes", action="store_true", help="do not ask")
+        action.set_defaults(run=_guard, remove=name == "remove")
+    actions.add_parser("hook", help="used by Copilot, not by people").set_defaults(run=_guard_hook)
+
+    isolation = commands.add_parser("sandbox", help="isolation of programs that run code of your projects")
+    isolation.add_argument("state", nargs="?", choices=("on", "off"), help="without it, show the current state")
+    isolation.set_defaults(run=_sandbox)
 
     approve = commands.add_parser("approve", help="review and approve one request from the agent")
     approve.add_argument("approval_id")
@@ -202,7 +219,15 @@ def _setup(arguments: argparse.Namespace) -> int:
         print("\nWhich AI clients should use the agent?")
         chosen = [c for c in CLIENTS if input(f"  {LABELS[c]} [y/N]: ").strip().lower() in ("y", "yes")]
     for client in chosen:
-        failed |= not _attempt(partial(_configure, client, False))
+        configured = _attempt(partial(_configure, client, False))
+        failed |= not configured
+        if interactive and configured:
+            print(
+                "  This agent cannot see the client's own shell. Rules can make the client ask you before commands "
+                f"such as terraform apply.\n  To read them all first: {COMMAND} guard add {client}"
+            )
+            if input("  Add these rules? [y/N]: ").strip().lower() in ("y", "yes"):
+                failed |= not _attempt(partial(_change_rules, client, False, True, show=False))
     if not chosen:
         print("\nNo client was changed. For any MCP client, use this configuration:")
         print(clients.generic_config())
@@ -267,6 +292,58 @@ def _configure(client: str, replace: bool) -> int:
     print(f"{LABELS[client]}: {outcome.status} in {outcome.path}")
     if outcome.backup:
         print(f"  Backup: {outcome.backup}")
+    return 0
+
+
+def _guard(arguments: argparse.Namespace) -> int:
+    if arguments.remove and (reason := _nobody_there()):
+        raise ClientError(f"Only a person can remove the rules, in their own terminal ({reason}).")
+    return _change_rules(arguments.client, arguments.remove, arguments.yes)
+
+
+def _change_rules(client: str, remove: bool, sure: bool, show: bool = True) -> int:
+    change = guard.plan_change(client, remove)
+    if change.after == change.before:
+        print(f"{LABELS[client]}: nothing to change in {change.path}")
+        return 0
+    if show:
+        before, after = (change.before or "").splitlines(), (change.after or "").splitlines()
+        difference = difflib.unified_diff(before, after, lineterm="", n=1)
+        print(f"\n{change.path}")
+        print("\n".join(line for line in difference if line[:3] not in _HEADERS))
+    if not sure and input("Write this? [y/N]: ").strip().lower() not in ("y", "yes"):
+        print("Nothing was changed.")
+        return 0
+    backup = guard.save_change(change)
+    print(f"{LABELS[client]}: {'removed from' if remove else 'saved in'} {change.path}. Restart it to use them.")
+    if backup:
+        print(f"  Backup: {backup}")
+    return 0
+
+
+def _guard_hook(_: argparse.Namespace) -> None:
+    print(guard.answer_hook(sys.stdin.read()), end="")
+
+
+def _sandbox(arguments: argparse.Namespace) -> int:
+    config = load_config()
+    if arguments.state is None:
+        reason = sandbox.problem()
+        print(f"The sandbox is {'on' if config.sandbox else 'off'}, and {reason or 'works on this machine'}.")
+        return int(config.sandbox and reason is not None)
+    wanted = arguments.state == "on"
+    if not wanted and config.sandbox:
+        if reason := _nobody_there():
+            raise ConfigError(f"Only a person can turn off the sandbox, in their own terminal ({reason}).")
+        print(
+            "Without it, checking or planning a project gives its code everything you can do on this machine: "
+            "read your keys, change your files, and use Docker."
+        )
+        if input("Turn it off? [y/N]: ").strip().lower() not in ("y", "yes"):
+            print("Nothing was changed.")
+            return 1
+    save_config(config.model_copy(update={"sandbox": wanted}))
+    print(f"The sandbox is {arguments.state}.")
     return 0
 
 

@@ -1,6 +1,7 @@
 """The result shape shared by validation and scanning tools."""
 
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from typing import Any, Literal
@@ -11,6 +12,12 @@ from platform_agent import COMMAND
 from platform_agent.tools.runner import Run
 
 MAX_FINDINGS = 60
+# How a program words it when the sandbox, or anything else, refuses something.
+_REFUSED = re.compile(r"operation not permitted|permission denied|read-only file system|network is unreachable", re.I)
+_ISOLATED = (
+    "This ran in a sandbox, which may be the cause: it cannot write outside the project, read private files, or use "
+    "Docker and other local services. If the project needs that, the user can run the command in their own terminal."
+)
 _ORDER = {"critical": 0, "high": 1, "error": 1, "medium": 2, "warning": 2, "low": 3, "info": 4}
 
 
@@ -77,7 +84,8 @@ def failure(name: str, run: Run) -> Check:
 def tail(run: Run, lines: int = 25) -> str:
     """The end of the output, where tools put their error message."""
     text = run.stderr.strip() or run.stdout.strip()
-    return "\n".join(text.splitlines()[-lines:])[-3000:]
+    end = "\n".join(text.splitlines()[-lines:])[-3000:]
+    return f"{end}\n{_ISOLATED}" if run.isolated and _REFUSED.search(text) else end
 
 
 def parse_json(run: Run) -> Any:

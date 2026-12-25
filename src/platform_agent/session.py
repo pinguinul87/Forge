@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from platform_agent.config import Config, ConfigError, ensure_data_dir, load_config
 from platform_agent.knowledge import KnowledgeError
 from platform_agent.memory.ledger import Ledger, LedgerError
+from platform_agent.sandbox import SandboxError
 from platform_agent.security.approvals import ApprovalError, Approvals
 from platform_agent.security.redaction import redact, redact_value
 from platform_agent.security.workspace import WorkspaceError
@@ -38,7 +39,7 @@ R = TypeVar("R", bound=BaseModel)
 
 # These have messages written for the model. Anything else is a defect and is not shown.
 _EXPECTED = (
-    ApprovalError, ConfigError, KnowledgeError, LedgerError, ToolError, ToolMissing, WorkspaceError,
+    ApprovalError, ConfigError, KnowledgeError, LedgerError, SandboxError, ToolError, ToolMissing, WorkspaceError,
 )  # fmt: skip
 
 
@@ -51,7 +52,7 @@ class Session:
             with suppress(LedgerError):  # an unusable database is reported by the first tool that needs it
                 self.ledger.forget_unused(config.memory_retention_days)
         self.approvals = Approvals(config.db_path)
-        self.runner = Runner(config.tools_dir / "bin")
+        self.runner = Runner(config.tools_dir / "bin", lambda: self.settings().sandbox)
         self._server = server
         self._log = _open_log(config)
 

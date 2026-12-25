@@ -11,7 +11,7 @@ import anyio
 from mcp import Client, StdioServerParameters
 from pydantic import BaseModel
 
-from platform_agent import COMMAND, clients
+from platform_agent import COMMAND, clients, sandbox
 from platform_agent.config import Config, ConfigError, data_dir, load_config
 from platform_agent.knowledge import Knowledge, KnowledgeError
 from platform_agent.security.redaction import redact
@@ -71,7 +71,7 @@ def diagnose() -> Report:
     except ConfigError as error:
         checks.append(Check(name="Configuration", status="error", detail=str(error)))
     else:
-        checks += [_configuration(config), _permissions(config), _memory(config), _server()]
+        checks += [_configuration(config), _permissions(config), _sandbox(config), _memory(config), _server()]
     checks += [_client(client) for client in clients.CLIENTS]
     checks += _sources()
     runner = Runner(data_dir() / "tools" / "bin")
@@ -114,6 +114,17 @@ def _permissions(config: Config) -> Check:
         fix = "; ".join(f'chmod go-rwx "{path}"' for path in exposed)
         return Check(name="Permissions", status="error", detail=f"Other users can read agent data. Run: {fix}")
     return Check(name="Permissions", status="ok", detail=f"{config.data_dir} is private")
+
+
+def _sandbox(config: Config) -> Check:
+    name = "Sandbox"
+    if not config.sandbox:
+        detail = f"Off, so code of your projects can do what you can do. To turn it on: {COMMAND} sandbox on"
+        return Check(name=name, status="warning", detail=detail)
+    if reason := sandbox.problem():
+        detail = f"Terraform and Ansible checks will not run, because {reason}."
+        return Check(name=name, status="warning", detail=detail)
+    return Check(name=name, status="ok", detail="Isolates code of your projects during checks")
 
 
 def _memory(config: Config) -> Check:

@@ -77,12 +77,16 @@ def test_setup_without_a_terminal_does_not_touch_clients(tmp_path: Path) -> None
     assert created.isdisjoint({".claude.json", ".claude", ".codex", ".copilot"})
 
 
-def test_setup_asks_and_accepts_defaults(workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    answers = iter([str(workspace), "", "y", ""])
+@pytest.mark.parametrize("rules", ["", "y"])
+def test_setup_asks_and_accepts_defaults(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rules: str
+) -> None:
+    answers = iter([str(workspace), "", "y", "", rules])
     monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     assert main(["setup"]) == 0
     assert (tmp_path / "home/.codex/config.toml").exists()
+    assert (tmp_path / "home/.codex/rules/forge.rules").exists() == bool(rules)
     assert not (tmp_path / "home/.copilot").exists()
 
 

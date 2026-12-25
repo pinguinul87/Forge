@@ -3,13 +3,14 @@
 import json
 import secrets
 import shlex
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from platform_agent import COMMAND
-from platform_agent.security.approvals import Approval, ApprovalError, fingerprint
+from platform_agent.security.approvals import Approval, ApprovalError, fingerprint, fingerprint_call
 from platform_agent.security.workspace import WorkspaceError, resolve_workspace
 from platform_agent.session import OperationId, Session
 from platform_agent.tools import (
@@ -27,6 +28,7 @@ from platform_agent.tools import (
     splunk,
     terraform,
 )
+from platform_agent.tools.plan_code import PlanCode
 from platform_agent.tools.prices import Prices
 from platform_agent.tools.report import Report, ToolError, build_report, summarize
 
@@ -60,7 +62,8 @@ def register_tools(session: Session) -> None:
     def terraform_validate(operation_id: OperationId, directory: Directory) -> Report:
         """Check a Terraform or OpenTofu root module: format, validate and TFLint. Uses no cloud credentials.
 
-        May download providers, and creates .terraform.lock.hcl if it is missing.
+        May download providers, and creates .terraform.lock.hcl if it is missing. The checks run in a sandbox,
+        without the network and private files.
         """
         path = approved(directory, operation_id)
         return session.perform(
@@ -68,7 +71,7 @@ def register_tools(session: Session) -> None:
             tool="terraform_validate",
             domain="terraform",
             input=str(path),
-            work=lambda: terraform.validate(runner, cache, path),
+            work=lambda: terraform.validate(runner, cache, session.ledger.open_workspace(operation_id), path),
             describe=lambda report: (summarize(report), [str(path)]),
         )
 
@@ -85,15 +88,35 @@ def register_tools(session: Session) -> None:
 
         Returns attribute names, never values. When the code uses a cloud provider, first confirm with the user which
         account is active; terraform_validate lists the providers. To have the plan applied, pass its plan_id to
-        request_approval.
+        request_approval. When planning would run programs or less common providers, the error says what the user has
+        to approve first. Then repeat the same call.
         """
         path = approved(directory, operation_id)
+        workspace = session.ledger.open_workspace(operation_id)
         file = session.ledger.artifact_folder(operation_id) / f"{secrets.token_hex(4)}.tfplan"
 
-        def work() -> terraform.PlanResult:
-            result, detail = terraform.plan(
-                runner, path, environment, var_files or [], file, session.settings().terraform_env
+        def permit(code: PlanCode) -> None:
+            call = {"tool": "terraform plan", "module": str(path), "environment": environment, "files": var_files}
+            # Any file can be a program that the code names, or its input. A provider is fixed by its checksums.
+            identify = partial(fingerprint, workspace) if code.programs else fingerprint_call
+            runs = "; ".join([*code.programs, *(f"provider {name} is not from HashiCorp" for name in code.providers)])
+            options = [f"-var-file={name}" for name in var_files or []]
+            missing = permission(
+                operation_id,
+                identify(**call, code=code.model_dump()),
+                action=f"Create a Terraform plan of {path}. This runs code: {runs}",
+                environment=environment,
+                command=f"cd {shlex.quote(str(path))} && {shlex.join(['terraform', 'plan', *options])}",
+                impact="Applies nothing. But this code gets your cloud credentials and the network, so it could use or "
+                "send them. It cannot write outside the project or read your other private files.",
+                rollback="There is nothing to undo. If the code turns out to be malicious, renew the credentials.",
             )
+            if missing:
+                raise ApprovalError(f"This plan runs code that the user has to approve: {runs}. {missing}")
+
+        def work() -> terraform.PlanResult:
+            extra = session.settings().terraform_env
+            result, detail = terraform.plan(runner, workspace, path, environment, var_files or [], file, extra, permit)
             if file.exists():
                 artifact = session.ledger.add_artifact(operation_id, "terraform_plan", file, detail)
                 result.plan_id = artifact.artifact_id
@@ -124,6 +147,7 @@ def register_tools(session: Session) -> None:
         downloads price lists and can take a minute.
         """
         plan = session.approvals.plan_detail(plan_id, operation_id)
+        workspace = session.ledger.open_workspace(operation_id)
         artifacts = session.ledger.get(operation_id).artifacts
         file = next(Path(item.path) for item in artifacts if item.artifact_id == plan_id)
         return session.perform(
@@ -131,7 +155,7 @@ def register_tools(session: Session) -> None:
             tool="cost_estimate",
             domain="cloud",
             input=f"plan {plan_id} in {region}",
-            work=lambda: cost.estimate(runner, Prices(cache, region), plan, file),
+            work=lambda: cost.estimate(runner, Prices(cache, region), workspace, plan, file),
             describe=lambda result: (cost.summarize(result), []),
         )
 
@@ -157,6 +181,7 @@ def register_tools(session: Session) -> None:
         When check mode still needs approval, its result says what the user has to run. Then repeat the same call.
         """
         path = approved(directory, operation_id)
+        workspace = session.ledger.open_workspace(operation_id)
 
         def permit() -> str | None:
             call = {"playbook": playbook, "inventory": inventory, "limit": check_limit, "diff": show_diff}
@@ -178,7 +203,9 @@ def register_tools(session: Session) -> None:
             tool="ansible_validate",
             domain="ansible",
             input=f"{path}/{playbook}" + (f" check mode on {check_limit}" if check_limit else ""),
-            work=lambda: ansible.validate(runner, cache, path, playbook, inventory, check_limit, show_diff, permit),
+            work=lambda: ansible.validate(
+                runner, cache, workspace, path, playbook, inventory, check_limit, show_diff, permit
+            ),
             describe=lambda report: (summarize(report), [check_limit] if check_limit else []),
         )
 
@@ -527,8 +554,9 @@ def register_tools(session: Session) -> None:
         tag = f"platform-agent/{operation_id}:{secrets.token_hex(3)}"
         images: list[str] = []
 
-        def permit(context: str) -> str | None:
-            call = {"dockerfile": dockerfile, "platform": platform, "context": context}
+        def permit(context: str, digests: dict[str, str]) -> str | None:
+            call = {"dockerfile": dockerfile, "platform": platform, "context": context, "images": digests}
+            starts = ", ".join(f"{name} ({digest})" for name, digest in digests.items()) or "no other image"
             options = [f"--file={dockerfile}", *([f"--platform={platform}"] if platform else [])]
             return permission(
                 operation_id,
@@ -537,7 +565,8 @@ def register_tools(session: Session) -> None:
                 environment=context,
                 command=f"cd {shlex.quote(str(path))} && {shlex.join(['docker', 'build', '--pull', *options, '.'])}",
                 impact="Runs the commands of the Dockerfile and downloads what they ask for, with the network access "
-                "of your Docker engine. The files of this directory are sent to that engine.",
+                "of your Docker engine. The files of this directory are sent to that engine. "
+                f"Starts from exactly: {starts}.",
                 rollback="The image stays in the Docker engine until it is removed with docker image rm.",
             )
 

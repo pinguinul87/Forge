@@ -72,6 +72,8 @@ class Config(BaseModel):
     """Operations unused for longer are deleted when the server starts. Without it, history is kept."""
     terraform_env: list[str] = []
     """Variables that terraform_plan may see besides the usual credentials. Code in the project can read them."""
+    sandbox: bool = True
+    """Isolate programs that run code of the project. Off only when the user accepts what that code could do."""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @field_validator("log_level", mode="before")
@@ -160,6 +162,8 @@ def save_config(config: Config) -> None:
         document["memory_retention_days"] = config.memory_retention_days
     if config.terraform_env:
         document["terraform_env"] = config.terraform_env
+    if not config.sandbox:
+        document["sandbox"] = False
     if config.sources:
         document["sources"] = {
             name: source.model_dump(mode="json", exclude_defaults=True) for name, source in config.sources.items()

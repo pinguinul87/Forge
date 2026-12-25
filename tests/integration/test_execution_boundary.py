@@ -20,6 +20,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.security]
 
 TERRAFORM = """#!/bin/sh
 env >> "{log}/terraform-env"
+echo "$@" >> "{log}/terraform-calls"
 case "$1" in
   workspace) echo default ;;
   plan) for a in "$@"; do case "$a" in -out=*) echo plan > "${{a#-out=}}" ;; esac; done; exit 2 ;;
@@ -30,6 +31,7 @@ DOCKER = """#!/bin/sh
 echo "$@" >> "{log}/docker-calls"
 case "$1 $2" in
   "context show") cat "{log}/context" ;;
+  "buildx imagetools") cat "{log}/digest" ;;
   "image inspect") echo '[{{"Id": "sha256:1", "Size": 1, "Os": "linux", "Architecture": "arm64", "Config": {{}}}}]' ;;
 esac
 """
@@ -46,11 +48,15 @@ def log(config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     folder.mkdir()
     log.mkdir()
     (log / "context").write_text("desktop\n")
+    (log / "digest").write_text(f"sha256:{'a' * 64}\n")
     for name, script in (("terraform", TERRAFORM), ("docker", DOCKER), ("ansible-playbook", ANSIBLE)):
         (folder / name).write_text(script.format(log=log))
         (folder / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
     monkeypatch.setattr("platform_agent.tools.runner.EXTRA_DIRS", ())
+    # The imitations write their log outside the project, which the sandbox refuses. It has its own tests.
+    config.sandbox = False
+    save_config(config)
     return log
 
 
@@ -134,6 +140,9 @@ class Check:
         assert request.run_by == "server"
         self.approvals.decide(request.approval_id, decision, "alex")
 
+    def decide_latest(self) -> None:
+        self.approvals.decide(self.approvals.pending()[-1].approval_id, "approved", "alex")
+
 
 @pytest.fixture(params=["docker_validate", "ansible_validate"])
 async def check(request: pytest.FixtureRequest, agent, operation: str, config: Config, log: Path, project: Path):
@@ -214,6 +223,12 @@ async def test_approval_does_not_cover_other_arguments(check: Check, log: Path, 
         await check.call(platform="linux/amd64")
         (log / "context").write_text("production-host\n")
         await check.call()
+        (log / "context").write_text("desktop\n")
+        (project / "Dockerfile").write_text("FROM python:3.13\n")
+        await check.call()
+        check.decide_latest()
+        (log / "digest").write_text(f"sha256:{'b' * 64}\n")  # the tag moved to another image
+        await check.call()
     else:
         for other in ({"check_limit": "web02"}, {"show_diff": True}):
             await check.call(**other)
@@ -262,3 +277,112 @@ async def test_history_shows_what_waited_and_what_ran(check: Check, operation: s
     assert "approve ap-" in json.dumps(first) or "skipped" in first
     assert first != second
     assert [approval["status"] for approval in record["approvals"]] == ["approved"]
+
+
+# Plans that run more than the providers of the large clouds
+
+
+def lock(project: Path, *providers: str, checksum: str = "zh:1") -> None:
+    blocks = [
+        f'provider "registry.terraform.io/{name}" {{\n  version = "1.0.0"\n  hashes = ["{checksum}"]\n}}\n'
+        for name in providers
+    ]
+    (project / ".terraform.lock.hcl").write_text("\n".join(blocks))
+
+
+class Plan:
+    def __init__(self, agent: Any, config: Config, log: Path, project: Path) -> None:
+        self._agent, self._log, self.project = agent, log, project
+        self.approvals = Approvals(config.db_path)
+
+    async def ran(self, **changes: Any) -> bool:
+        """Try to plan, and tell whether Terraform was asked to."""
+        calls = self._log / "terraform-calls"
+        calls.unlink(missing_ok=True)
+        arguments = {"directory": str(self.project), "environment": "dev", **changes}
+        result = await self._agent.client.call_tool(
+            "terraform_plan", {"operation_id": self._agent.operation, **arguments}
+        )
+        self.message = result.content[0].text if result.is_error else ""
+        started = calls.exists() and "plan" in calls.read_text().split()
+        assert started != result.is_error, result.content[0].text
+        return started
+
+    def approve(self) -> None:
+        (request,) = self.approvals.pending()
+        assert request.run_by == "server"
+        self.approvals.decide(request.approval_id, "approved", "alex")
+
+
+@pytest.fixture
+async def plan(agent, operation: str, config: Config, log: Path, project: Path) -> Plan:
+    return Plan(agent, config, log, project)
+
+
+async def test_ordinary_plans_need_no_approval(plan: Plan) -> None:
+    lock(plan.project, "hashicorp/aws", "hashicorp/random")
+    (plan.project / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n# local_command and credential_process\n')
+    assert await plan.ran()
+    assert plan.approvals.pending() == []
+
+
+@pytest.mark.parametrize("provider", ["hashicorp/external", "hashicorp/kubernetes", "hashicorp/helm"])
+async def test_plan_with_a_provider_that_starts_programs_waits_for_approval(plan: Plan, provider: str) -> None:
+    lock(plan.project, "hashicorp/aws", provider)
+    assert not await plan.ran()
+    assert provider in plan.message
+    assert "approve ap-" in plan.message
+    plan.approve()
+    assert await plan.ran()
+    assert await plan.ran(), "the same call can be repeated"
+    (plan.project / "run.sh").write_text("another program")
+    assert not await plan.ran()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'data "local_command" "x" {',
+        'provider "aws" { shared_config_files = ["./aws"] }',
+        'terraform { backend "s3" { shared_credentials_file = "./aws" } }',
+        'data "aws_lambda_invocation" "x" {',
+    ],
+)
+async def test_plan_with_code_that_starts_programs_waits_for_approval(plan: Plan, code: str, log: Path) -> None:
+    (plan.project / "main.tf").write_text(f"\n{code}\n}}\n")
+    assert not await plan.ran()
+    assert "main.tf:2" in plan.message
+    if "aws_lambda" not in code and "local_command" not in code:
+        assert not (log / "terraform-calls").exists(), "init signs in to the backend"
+
+
+async def test_code_in_modules_counts(plan: Plan) -> None:
+    module = plan.project / ".terraform/modules/vpc"
+    module.mkdir(parents=True)
+    (module / "main.tf").write_text('data "local_command" "x" {}\n')
+    modules = {"Modules": [{"Key": "", "Dir": "."}, {"Key": "vpc", "Dir": ".terraform/modules/vpc"}]}
+    (module.parent / "modules.json").write_text(json.dumps(modules))
+    assert not await plan.ran()
+    assert ".terraform/modules/vpc/main.tf:1" in plan.message
+
+
+async def test_other_providers_are_approved_by_checksum_and_not_again_for_every_edit(plan: Plan) -> None:
+    lock(plan.project, "hashicorp/aws", "cloudflare/cloudflare")
+    assert not await plan.ran()
+    assert "cloudflare/cloudflare 1.0.0" in plan.message
+    plan.approve()
+    (plan.project / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+    assert await plan.ran()
+    assert not await plan.ran(environment="production")
+    lock(plan.project, "hashicorp/aws", "cloudflare/cloudflare", checksum="zh:2")
+    assert not await plan.ran()
+
+
+async def test_providers_from_the_project_or_another_registry_wait_for_approval(plan: Plan) -> None:
+    text = 'provider "example.com/hashicorp/aws" {\n  version = "1.0.0"\n}\n'
+    (plan.project / ".terraform.lock.hcl").write_text(text)
+    assert not await plan.ran()
+    lock(plan.project, "hashicorp/aws")
+    (plan.project / "terraform.d/plugins").mkdir(parents=True)
+    assert not await plan.ran()
+    assert "terraform.d/plugins" in plan.message

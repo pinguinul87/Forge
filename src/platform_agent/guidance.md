@@ -41,7 +41,7 @@ All of these need the `operation_id` of an open operation in the same project, a
 | Need | Tool |
 |---|---|
 | Check Terraform code | `terraform_validate` |
-| See what Terraform would change | `terraform_plan` |
+| See what Terraform would change | `terraform_plan`. When the code runs programs or less common providers, it asks for approval first. |
 | Know what a plan costs on AWS | `cost_estimate`. Show what it leaves out together with the total. |
 | Check a playbook | `ansible_validate`. Its check mode connects to real hosts, and runs only after approval. |
 | Investigate a cluster | `kubernetes_inspect`. Start with `contexts` and confirm the cluster with the user. |
@@ -58,6 +58,7 @@ All of these need the `operation_id` of an open operation in the same project, a
 
 - The server reads the workspace itself. These tools work even when your client cannot open files or has a read-only sandbox, so try them before saying that something cannot be checked.
 - Prefer these tools to the client's own shell. The server cannot see commands run elsewhere, so log each one with `agent_record_event`.
+- Terraform and Ansible checks run in a sandbox. When one fails because the sandbox refused something, say what the project tried to do, and give the user the command for their own terminal. Repeating it in your shell would remove the protection.
 - A check with status `skipped` did not run. Say so instead of presenting the work as verified. `passed` covers only the checks listed.
 - The tools report the start of a problem. Read the file or the runbook before proposing a fix.
 
@@ -70,7 +71,7 @@ When something is failing, follow `runbooks/incident-first-response.md` and then
 
 ## Approval
 
-An image build and the check mode of Ansible run inside this server, which refuses them until the user has approved exactly that call in their terminal. The result of the first call contains the command for the user. Explain what will run, wait, and then repeat the same call. Finish editing the files first: any change to them ends the approval.
+An image build, the check mode of Ansible and some Terraform plans run inside this server, which refuses them until the user has approved exactly that call in their terminal. The result, or the error, of the first call contains the command for the user. Explain what will run, wait, and then repeat the same call. Finish editing the files first: any change to them ends the approval.
 
 Everything else that changes something is run by the user:
 

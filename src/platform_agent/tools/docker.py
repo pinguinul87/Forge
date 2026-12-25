@@ -4,9 +4,11 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from platform_agent.security.workspace import resolve_inside
+from platform_agent.tools.base_images import base_images, pin_options, resolve, unexpected
 from platform_agent.tools.report import (
     Check,
     Finding,
@@ -32,11 +34,12 @@ def validate(
     build: bool,
     platform: str | None,
     tag: str,
-    permit: Callable[[str], str | None],
+    permit: Callable[[str, dict[str, str]], str | None],
 ) -> tuple[Report, str | None]:
     """Return the report and the ID of the image, if one was built.
 
-    permit gets the Docker context, and returns None when the user approved the build there, else what is missing.
+    permit gets the Docker context and the digest of each base image. It returns None when the user approved the build
+    with these, else what is missing.
     """
     file = resolve_inside(directory, dockerfile)
     lint, findings = lint_dockerfiles(runner, directory, [str(file.relative_to(directory.resolve()))])
@@ -51,28 +54,42 @@ def validate(
     docker_env = ("DOCKER_",)
     context = runner.run("docker", "context", "show", pass_env=docker_env).stdout.strip() or "unknown"
     notes = [f"Docker context: {context}"]
-    if missing := permit(context):
+    images, syntax = base_images(file)
+    digests = resolve(runner, [*images, *([syntax] if syntax and syntax not in images else [])])
+    notes += [f"Base image: {name} is {digest}" for name, digest in digests.items()]
+    if missing := permit(context, digests):
         checks.append(Check(name="build", status="skipped", detail=missing))
         return build_report(checks, findings, notes), None
-    run = runner.run(
-        "docker",
-        "build",
-        "--progress=plain",
-        "--pull",
-        f"--file={file}",
-        f"--tag={tag}",
-        *([f"--platform={platform}"] if platform else []),
-        str(directory),
-        cwd=directory,
-        timeout=_BUILD_TIMEOUT,
-        pass_env=docker_env,
-        env={"DOCKER_BUILDKIT": "1"},
-    )
+    with TemporaryDirectory() as folder:
+        metadata = Path(folder) / "metadata.json"
+        run = runner.run(
+            "docker",
+            "build",
+            "--progress=plain",
+            "--pull",
+            f"--file={file}",
+            f"--tag={tag}",
+            f"--metadata-file={metadata}",
+            *pin_options(digests, syntax),
+            *([f"--platform={platform}"] if platform else []),
+            str(directory),
+            cwd=directory,
+            timeout=_BUILD_TIMEOUT,
+            pass_env=docker_env,
+            env={"DOCKER_BUILDKIT": "1", "BUILDX_METADATA_PROVENANCE": "min"},
+        )
+        others = unexpected(json.loads(metadata.read_text(encoding="utf-8")) if metadata.exists() else None, digests)
     if not run.ok:
         # A failing instruction is a problem in the project. Docker not running is not.
         broken = run.timed_out or "Cannot connect to the Docker daemon" in run.stderr or "docker API" in run.stderr
         checks.append(failure("build", run) if broken else Check(name="build", status="failed", detail=tail(run, 40)))
         return build_report(checks, findings, notes), None
+    if others:
+        detail = f"Built {tag} with images that were not approved: {', '.join(others)}. Do not use it."
+        checks.append(Check(name="build", status="failed", detail=detail))
+        return build_report(checks, findings, notes), None
+    if others is None:
+        notes.append("Docker did not report which base images it used, so they were requested by digest only.")
     checks.append(Check(name="build", status="passed", detail=f"Built {tag}"))
     notes.append(f"The image stays in the local Docker engine. To remove it: docker image rm {tag}")
 

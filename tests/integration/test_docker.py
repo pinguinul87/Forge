@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-BASE = "public.ecr.aws/docker/library/busybox:1.37"
+BASE = "mirror.gcr.io/library/busybox:1.37"
+OLDER = "mirror.gcr.io/library/busybox:1.36"
 
 
 def docker(*args: str) -> subprocess.CompletedProcess[str]:
@@ -69,3 +70,28 @@ async def test_failing_instruction_shows_its_error(agent, workspace: Path, appro
     failed = next(check for check in report["checks"] if check["name"] == "build")
     assert failed["status"] == "failed"
     assert "reason-xyz" in failed["detail"]
+
+
+@pytest.mark.security
+async def test_build_uses_the_approved_image_even_if_the_tag_moved(
+    agent, workspace: Path, approve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry is made to answer with an older image, and the build must use that one."""
+    older = docker("buildx", "imagetools", "inspect", "--format={{.Manifest.Digest}}", OLDER).stdout.strip()
+    monkeypatch.setattr("platform_agent.tools.docker.resolve", lambda runner, images: dict.fromkeys(images, older))
+    (workspace / "Dockerfile").write_text(f"ARG V=1.37\nFROM {BASE.replace('1.37', '${V}')}\nRUN busybox | grep 1.36\n")
+    report = await build(agent, workspace, approve)
+    assert {check["name"]: check["status"] for check in report["checks"]}["build"] == "passed"
+    assert f"Base image: {BASE} is {older}" in report["notes"]
+
+
+@pytest.mark.security
+async def test_an_image_that_was_not_approved_fails_the_build(
+    agent, workspace: Path, approve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If reading the Dockerfile ever misses an image, Docker's own account of the build shows it."""
+    monkeypatch.setattr("platform_agent.tools.docker.base_images", lambda file: ([], None))
+    (workspace / "Dockerfile").write_text(f"FROM {BASE}\nUSER 10001\n")
+    report = await build(agent, workspace, approve)
+    check = next(check for check in report["checks"] if check["name"] == "build")
+    assert (check["status"], "not approved" in check["detail"]) == ("failed", True)

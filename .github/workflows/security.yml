@@ -48,6 +48,13 @@ jobs:
         run: >
           trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1
           --file-patterns 'pip:requirements.*\.lock$' .
+      - name: Install the sandbox, and let it create namespaces as other distributions do
+        if: success() || failure()
+        run: |
+          sudo apt-get update --quiet=2
+          sudo apt-get install --quiet=2 bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          platform-agent sandbox
       - name: Security properties of the server
         if: success() || failure()
         run: pytest -m security

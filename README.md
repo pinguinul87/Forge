@@ -9,11 +9,11 @@ An AI platform engineering agent: a local [MCP](https://modelcontextprotocol.io)
 
 The model comes from your AI client. This project needs no Anthropic or OpenAI API key and sends no telemetry.
 
-> **Status: version 0.5.** Everything below works, within the limits stated under [What has been tested](#what-has-been-tested).
+> **Status: version 0.6.** Everything below works, within the limits stated under [What has been tested](#what-has-been-tested).
 
 ## Install
 
-You need macOS or Linux, Git, and Python 3.11 or newer.
+You need macOS or Linux, Git, and Python 3.11 or newer. On Linux also install [bubblewrap](https://github.com/containers/bubblewrap), for example with `sudo apt install bubblewrap`: without it, the Terraform and Ansible tools [refuse to run](#what-runs-code).
 
 ```bash
 git clone https://github.com/pinguinul87/Forge.git
@@ -21,7 +21,7 @@ cd Forge
 ./setup.sh
 ```
 
-Setup creates a virtual environment in the repository, asks which project directory to approve and which AI clients to connect, and then checks the result. Existing client files are backed up first. You can run it again at any time.
+Setup creates a virtual environment in the repository, asks which project directory to approve, which AI clients to connect and whether [their own shell should ask first](#the-shell-of-your-client), and then checks the result. Existing client files are backed up first. You can run it again at any time.
 
 Restart your AI client, open your project and ask:
 
@@ -53,10 +53,20 @@ None of the tools applies a change. That does not make all of them harmless, bec
 | | Tools | What can run |
 |---|---|---|
 | Only read | `kubernetes_inspect`, `kubernetes_reliability`, `security_scan`, `docker_validate` without `build`, the AWS, GCP, Azure, Prometheus and Splunk tools | Your own CLIs and scanners, not the project. `kubectl` can start the sign-in program named in your kubeconfig. |
-| Run code of the project, once you approved the **directory** | `terraform_validate`, `terraform_plan`, `cost_estimate` for a plan, `ansible_validate` without `check_limit` | Terraform providers and modules, which are downloaded. A plan also runs `external` data sources **with your cloud credentials**, and can lock the state. Ansible can load plugins named in the project's `ansible.cfg`, but no inventory scripts. |
-| Run code of the project, once you approved the **exact call** | `docker_validate` with `build`, `ansible_validate` with `check_limit` | Every command of the Dockerfile. Ansible signs in to the hosts and runs its modules there, which should only report. |
+| Run code of the project, **in a sandbox without network** | `terraform_validate`, `cost_estimate` for a plan, `ansible_validate` without `check_limit` | Terraform providers. Ansible plugins of the project, and lookups in the names of imported files. |
+| Run code of the project, **in a sandbox with your cloud credentials and network** | `terraform_plan` | Terraform providers. When the code would run more than that, it needs your approval first: see below. |
+| Run code of the project **outside a sandbox**, once you approved the exact call | `docker_validate` with `build`, `ansible_validate` with `check_limit` | Every command of the Dockerfile, inside Docker. Ansible signs in to the hosts and runs its modules there, which should only report. |
 
-So approve a directory only when you trust its code. Files that tools create: `.terraform/`, `.terraform.lock.hcl` and scanner caches.
+**The sandbox** is enforced by the operating system: Seatbelt on macOS, bubblewrap on Linux. Code in it cannot write outside the project, or change `.git` and the settings of AI clients and editors in it. It cannot read your SSH keys, browser data, AI client accounts or the agent's own data, look into other processes, or reach Docker and other local services. Where the sandbox does not work, these tools refuse to run. If a project needs more, such as a Terraform provider for Docker, run the command in your own terminal. `platform-agent sandbox off` turns it off for everything, and only you can do that.
+
+**Plans that need approval** are those that use:
+
+- the providers `external`, `kubernetes` or `helm`, `local_command`, an AWS configuration chosen by the code, `aws_lambda_invocation`, or providers stored in the project. Approval ends when any file of the project changes.
+- a provider that is not from HashiCorp (`azapi` excepted). Approval ends when the lock file changes, not when you edit your code.
+
+This recognises the documented ways to run something during a plan. It does not prove that code is harmless, and a plan always has your cloud credentials. **The real limit is what these can do: give your AI client a profile with a role that can only read.** Such a role may be unable to lock the state. In that case plan where nobody applies at the same time, or allow it to write only the lock.
+
+Files that tools create: `.terraform/`, `.terraform.lock.hcl`, and what a plan itself writes, such as archives.
 
 A tool whose program is missing says so. Your own installations are used first. To install the rest into the agent's data directory, from official releases with pinned checksums:
 
@@ -93,13 +103,33 @@ The agent cannot apply anything, and cannot approve its own requests. When a cha
 
 This shows the environment, the exact command, the impact and the rollback. For Terraform it also verifies the plan file and lists what would be destroyed. You approve by typing the environment name, and then run the command yourself. An approval is valid for one hour and one action.
 
-Image builds and Ansible check mode work differently: the server runs them itself, and **refuses until you approve**, whatever the model says. The text you see then comes from the server, not from the model. The approval counts for that operation, with the same arguments, Docker context and files. If anything in the directory changes, the agent has to ask again. Within the hour, the same call can be repeated.
+Image builds and Ansible check mode work differently: the server runs them itself, and **refuses until you approve**, whatever the model says. The text you see then comes from the server, not from the model. The approval counts for that operation, with the same arguments, Docker context and files. If anything in the directory changes, the agent has to ask again. Within the hour, the same call can be repeated. [Some Terraform plans](#what-runs-code) need approval in the same way.
+
+For a build you also approve the exact images it starts from. The agent asks the registry which digest each `FROM`, `COPY --from` and `# syntax` means now, shows it to you, and builds with those digests even if the tag moves. Afterwards it compares them with what Docker reports it used.
 
 What approval does not do:
 
-- It does not stop your AI client from running `docker build`, or anything else, in its own shell. The permission prompts of the client do that.
-- It does not check the rest of the world. A base image or an Ansible collection can change between approval and run, and an inventory plugin can return other hosts.
+- It does not cover your AI client's own shell. See the next section.
+- It does not fix what a build or playbook downloads while it runs, such as packages without a pinned version. An inventory plugin can return other hosts.
 - For commands that you run yourself, the server cannot see whether you ran exactly what was approved.
+
+### The shell of your client
+
+The server cannot see or stop what your AI client runs in its own shell. The client can:
+
+```bash
+.venv/bin/platform-agent guard add claude   # or codex, or copilot
+```
+
+This shows the rules and adds them after your yes, with a backup. The client then asks you before commands such as `terraform apply`, `kubectl delete`, `docker build` or `aws ec2 terminate-instances`, also when it otherwise works without asking, and refuses `platform-agent approve`. They apply to all your projects.
+
+| Client | Where | Notes |
+|---|---|---|
+| Claude Code | `permissions` in `~/.claude/settings.json` | Your other settings are kept |
+| OpenAI Codex | `~/.codex/rules/forge.rules` | Matches the first words only, so not `kubectl -n shop delete`, and no cloud CLIs. Keep its sandbox on: that stops network access without your approval. |
+| GitHub Copilot CLI | `~/.copilot/hooks/forge.json` | A hook. Tested as documented, but not in a full task. |
+
+Rules match commands as agents normally write them. They prevent mistakes, but a script or an unusual spelling gets past them. For a limit that holds, use credentials that can only read.
 
 ## Supported clients
 
@@ -126,6 +156,8 @@ The command, and the name that your client shows for the server, is `platform-ag
 | `workspace add PATH`, `remove PATH`, `list` | Control where the agent may work |
 | `client add claude`, `codex` or `copilot` | Connect one client. `--replace` overwrites an entry that points elsewhere. |
 | `client show` | Print the configuration for any other client |
+| `guard add claude`, `codex` or `copilot`, `guard remove ...` | Make a client [ask before its own shell changes something](#the-shell-of-your-client) |
+| `sandbox [on\|off]` | Show or change the [isolation of project code](#what-runs-code) |
 | `terraform-env add NAME`, `remove NAME`, `list` | Allow Terraform plans to see one more environment variable |
 | `source add NAME`, `login NAME`, `remove NAME`, `list` | Connect Prometheus and Splunk |
 | `approvals`, `approve ID`, `deny ID` | Decide on requests from the agent |
@@ -163,13 +195,13 @@ Reports can be wrong or missing. Every call names its operation, so tasks that r
 
 - An operation can only be started in a directory you approved. The home directory, credential directories and symlinks leading outside are refused.
 - Text is checked for secrets before it is stored, and recognised ones are removed. This relies on patterns and **cannot catch every secret**, so do not paste secrets into requests.
-- [Checking can run code from the project](#what-runs-code), with your permissions. `security_scan` is designed not to run project code. Checkov was left out because a scanned repository can make it do that.
+- [Checking can run code from the project](#what-runs-code), in a sandbox. `security_scan` is designed not to run project code. Checkov was left out because a scanned repository can make it do that.
 - The approval command refuses to run without a terminal or inside an AI client's shell. This prevents accidents. It is not a barrier against a malicious program running as you.
 - Programs get a minimal environment. `terraform_plan` also gets the variables that start with `AWS_`, `GOOGLE_`, `CLOUDSDK_`, `AZURE_`, `ARM_`, `TF_TOKEN_` or `TF_VAR_`, and a few settings of Terraform. For another provider, allow the exact name with `platform-agent terraform-env add CLOUDFLARE_API_TOKEN`. The code of every project you plan can read these variables. Codex passes few variables to MCP servers, so list yours under `env_vars` in its configuration, or use profiles.
 - `aws_inspect` runs only operations on a list: `describe-*` and `list-*` for selected services, and chosen others. `gcp_inspect` and `azure_inspect` have a shorter list, resource by resource. All three hide environment variable values, user data and known secret fields. Names, addresses and tags are shown to your AI client.
 - `cost_estimate` downloads price lists from AWS and sends nothing about your plan. The amounts are estimates at list prices, not an offer.
 - Whatever a tool returns goes to the model of your AI client. That includes log lines, which can contain personal data. Patterns remove known secrets, not names or addresses.
-- The rules guide the model but cannot force it. If your client runs commands in its own shell, the server neither sees nor blocks them. Keep your client's permission prompts on.
+- The rules guide the model but cannot force it. If your client runs commands in its own shell, the server neither sees nor blocks them. Add [the rules for your client](#the-shell-of-your-client), and keep its permission prompts on.
 - Changed files are tracked in workspaces of up to 5,000 files. Files ignored by Git are left out. Larger workspaces are reported as not tracked.
 
 ## What has been tested
@@ -177,6 +209,7 @@ Reports can be wrong or missing. Every call names its operation, so tasks that r
 | Integration | Tested with | Not tested |
 |---|---|---|
 | Terraform, Ansible, Kubernetes, Docker | The real programs, and a local cluster | OpenTofu, real cloud providers |
+| Sandbox | Attempts to break out, on macOS 14 and Debian 13 | Signing in to a real cloud from inside it, for example with SSO |
 | AWS | The real AWS CLI against the [Floci](https://github.com/floci-io/floci) simulator | A real AWS account, SSO sign-in |
 | GCP, Azure | The real `gcloud` and `az` against the simulators [floci-gcp](https://github.com/floci-io/floci-gcp) and [floci-az](https://github.com/floci-io/floci-az), for a few resources | **Real accounts.** Most resources on the list were only checked against the definitions of the CLIs. |
 | Cost | Real Terraform plans and the current AWS price lists, compared with amounts worked out by hand | A real bill |
@@ -220,12 +253,13 @@ The included content is a starting point. Have someone who knows your environmen
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
 ```
 
-`pytest -m security` runs only the tests of security properties: environment, approval, workspace boundaries, redaction and parallel operations. The Security workflow runs them on every push, together with a search for secrets in all commits (Gitleaks), an audit of the Python dependencies (pip-audit) and a scan for vulnerabilities and misconfiguration (Trivy). It repeats every week, because new advisories appear without a change here.
+`pytest -m security` runs only the tests of security properties: sandbox, environment, approval, workspace boundaries, redaction and parallel operations. The Security workflow runs them on every push, together with a search for secrets in all commits (Gitleaks), an audit of the Python dependencies (pip-audit) and a scan for vulnerabilities and misconfiguration (Trivy). It repeats every week, because new advisories appear without a change here.
 
 Some tests need more, and are skipped without it:
 
 | Test | Needs |
 |---|---|
+| Sandbox | On Linux, bubblewrap |
 | Docker | A running Docker |
 | Cluster | `PLATFORM_AGENT_TEST_KUBECONFIG`: a disposable cluster, for example from kind |
 | Prometheus | `PLATFORM_AGENT_TEST_PROMETHEUS`: path of a `prometheus` program. The test starts and stops it. |

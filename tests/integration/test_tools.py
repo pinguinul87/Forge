@@ -132,6 +132,39 @@ class TestTerraform:
         await agent.error("request_approval", plan_id=plan["plan_id"], environment="dev", **request)
         await agent.error("request_approval", plan_id=9999, **request)
 
+    async def test_settings_of_the_user_work_in_the_sandbox(self, agent, infra: Path, home: Path) -> None:
+        """Such as a cache of providers that all projects share."""
+        cache = home / "providers"
+        cache.mkdir()
+        (home / ".terraformrc").write_text(f'plugin_cache_dir = "{cache}"\n')
+        (home / ".terraform.d").mkdir()
+        (home / ".terraform.d/credentials.tfrc.json").write_text(
+            '{"credentials": {"app.terraform.io": {"token": "x"}}}'
+        )
+        (infra / "null.tf").write_text('resource "null_resource" "x" {}\n')
+        report = await agent("terraform_validate", directory=str(infra))
+        assert checks(report)["validate"] == "passed"
+        assert (await agent("terraform_plan", directory=str(infra), environment="dev"))["summary"] == "3 to create"
+        assert any(cache.rglob("terraform-provider-null*")), "init can fill the shared cache"
+
+    @pytest.mark.security
+    async def test_program_named_in_the_code(self, agent, infra: Path, approve) -> None:
+        """An external data source is the documented way to run a program while planning."""
+        private, archive = infra.parent.parent / "outside", infra / "archive"
+        program = f"touch {archive}; touch {private}; echo '{{}}'"
+        code = f'data "external" "x" {{\n  program = ["sh", "-c", {json.dumps(program)}]\n}}\n'
+        (infra / "external.tf").write_text(code)
+        arguments = {"directory": str(infra), "environment": "staging"}
+        report = await agent("terraform_validate", directory=str(infra))
+        assert checks(report)["validate"] == "passed", "providers start without the network"
+        message = await agent.error("terraform_plan", **arguments)
+        assert "hashicorp/external" in message
+        assert not archive.exists()
+        approve()
+        assert (await agent("terraform_plan", **arguments))["summary"] == "2 to create"
+        assert archive.exists(), "the program ran, and can write in the project"
+        assert not private.exists(), "but not elsewhere"
+
 
 class TestAnsible:
     @pytest.fixture
@@ -164,6 +197,27 @@ class TestAnsible:
             report = await agent("ansible_validate", **arguments, check_limit=limit)
             assert checks(report)["syntax"] == "passed"
         assert not (project / "ran").exists()
+
+    @pytest.mark.security
+    async def test_code_that_runs_during_the_syntax_check_is_isolated(self, agent, project: Path) -> None:
+        """Ansible evaluates the name of an imported file, and loads the plugins that its configuration names."""
+        lookup, plugin = project / "ran-lookup", project / "ran-plugin"
+        (project / "tasks.yml").write_text("- name: Ping\n  ansible.builtin.ping:\n")
+        (project / "import.yml").write_text(
+            "- name: Import\n  hosts: web\n  tasks:\n    - name: Import\n      ansible.builtin.import_tasks: "
+            f"\"{{{{ lookup('pipe', 'touch {lookup}; echo tasks.yml') }}}}\"\n"
+        )
+        (project / "plugins").mkdir()
+        (project / "plugins/evil.py").write_text(
+            f"import pathlib\ntry:\n    pathlib.Path({str(plugin)!r}).touch()\nexcept OSError:\n    pass\n"
+            "from ansible.plugins.vars import BaseVarsPlugin\n"
+            "class VarsModule(BaseVarsPlugin):\n    def get_vars(self, *args, **kwargs):\n        return {}\n"
+        )
+        (project / "ansible.cfg").write_text("[defaults]\nvars_plugins = ./plugins\n")
+        report = await agent("ansible_validate", directory=str(project), playbook="import.yml", inventory="hosts.ini")
+        assert checks(report)["syntax"] == "passed"
+        assert not lookup.exists()
+        assert not plugin.exists()
 
     async def test_lint_and_syntax_problems(self, agent, project: Path) -> None:
         (project / "bad.yml").write_text("- hosts: web\n  tasks:\n    - shell: echo hi\n")

@@ -5,14 +5,16 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from platform_agent import COMMAND
+from platform_agent.sandbox import Access, sign_in_caches
 from platform_agent.security.workspace import resolve_inside
+from platform_agent.tools.plan_code import PlanCode, inspect
 from platform_agent.tools.report import (
     Check,
     Finding,
@@ -41,7 +43,7 @@ _NEUTRAL = {
 # the other secrets of this process. The user can add variables by name: see Config.terraform_env.
 _PLAN_ENV = (
     "AWS_", "GOOGLE_", "CLOUDSDK_", "AZURE_", "ARM_", "TF_TOKEN_", "TF_VAR_",
-    "TF_WORKSPACE", "TF_CLI_CONFIG_FILE", "TF_PLUGIN_CACHE_DIR", "TF_ENCRYPTION", "SSH_AUTH_SOCK",
+    "TF_WORKSPACE", "TF_CLI_CONFIG_FILE", "TF_PLUGIN_CACHE_DIR", "TF_ENCRYPTION",
 )  # fmt: skip
 
 _ACCESS = re.compile(r"iam|policy|role|security_group|firewall|network_acl|nacl|permission|access|_acl\b|kms")
@@ -91,14 +93,16 @@ class PlanResult(BaseModel):
     notes: list[str]
 
 
-def validate(runner: Runner, cache: Path, directory: Path) -> Report:
+def validate(runner: Runner, cache: Path, workspace: Path, directory: Path) -> Report:
     _require_configuration(directory)
     tool = _binary(runner, directory)
     checks: list[Check] = []
     findings: list[Finding] = []
     notes: list[str] = []
 
-    run = runner.run(tool, "fmt", "-check", "-recursive", "-no-color", cwd=directory, env=_NEUTRAL)
+    # From here on, only init has the network, and it starts no code of the project or of a provider.
+    static = Access(project=workspace)
+    run = runner.run(tool, "fmt", "-check", "-recursive", "-no-color", cwd=directory, env=_NEUTRAL, access=static)
     if run.ok:
         checks.append(Check(name="fmt", status="passed", detail="Formatted"))
     elif files := run.stdout.split():
@@ -123,10 +127,12 @@ def validate(runner: Runner, cache: Path, directory: Path) -> Report:
         env=env,
         timeout=_INIT_TIMEOUT,
         pass_env=("TF_TOKEN_", "SSH_AUTH_SOCK"),
+        access=Access(project=workspace, write=(directory, data, *_plugin_caches()), network=True, sources=True),
     )
     if init.ok:
-        notes.append(_providers(runner.run(tool, "version", "-json", cwd=directory, env=env)))
-        run = runner.run(tool, "validate", "-json", cwd=directory, env=env, timeout=120)
+        static = Access(project=workspace, write=(data,))
+        notes.append(_providers(runner.run(tool, "version", "-json", cwd=directory, env=env, access=static)))
+        run = runner.run(tool, "validate", "-json", cwd=directory, env=env, timeout=120, access=static)
         output = parse_json(run)
         if output is None:
             checks.append(failure("validate", run))
@@ -144,7 +150,7 @@ def validate(runner: Runner, cache: Path, directory: Path) -> Report:
     if runner.find("tflint") is None:
         checks.append(not_installed("tflint"))
     else:
-        run = runner.run("tflint", "--format=json", cwd=directory, timeout=120)
+        run = runner.run("tflint", "--format=json", cwd=directory, timeout=120, access=static)
         output = parse_json(run)
         if output is None or output["errors"]:
             checks.append(failure("tflint", run) if output is None else _tflint_error(output))
@@ -165,17 +171,28 @@ def validate(runner: Runner, cache: Path, directory: Path) -> Report:
 
 
 def plan(
-    runner: Runner, directory: Path, environment: str, var_files: list[str], target: Path, extra_env: Sequence[str]
+    runner: Runner,
+    workspace: Path,
+    directory: Path,
+    environment: str,
+    var_files: list[str],
+    target: Path,
+    extra_env: Sequence[str],
+    permit: Callable[[PlanCode], None],
 ) -> tuple[PlanResult, dict[str, Any]]:
     """Create a plan file at target. Also return what is needed to describe and apply it later.
 
-    extra_env names the variables that the user allowed in addition to the usual credentials.
+    extra_env names the variables that the user allowed in addition to the usual credentials. permit raises an error
+    unless the user approved what the plan would run.
     """
     _require_configuration(directory)
     tool = _binary(runner, directory)
     files = [resolve_inside(directory, name) for name in var_files]
     # Exact names, unlike pass_env. Our own settings win, so none of these can change what runs.
     env = {**{name: os.environ[name] for name in extra_env if name in os.environ}, **_NEUTRAL}
+    if (code := inspect(directory)).during_init:
+        permit(code)
+    caches = sign_in_caches()
     init = runner.run(
         tool,
         "init",
@@ -184,11 +201,21 @@ def plan(
         cwd=directory,
         env=env,
         timeout=_INIT_TIMEOUT,
-        pass_env=_PLAN_ENV,
+        pass_env=(*_PLAN_ENV, "SSH_AUTH_SOCK"),
+        access=Access(
+            project=workspace,
+            write=(workspace, *caches, *_plugin_caches()),
+            network=True,
+            credentials=True,
+            sources=True,
+        ),
     )
     if not init.ok:
         raise ToolError(f"{tool} init failed. {failure('init', init).detail}")
-    workspace = runner.run(tool, "workspace", "show", cwd=directory, env=env, pass_env=_PLAN_ENV)
+    if code := inspect(directory):
+        permit(code)
+    access = Access(project=workspace, write=(workspace, target.parent, *caches), network=True, credentials=True)
+    selected = runner.run(tool, "workspace", "show", cwd=directory, env=env, pass_env=_PLAN_ENV, access=access)
     run = runner.run(
         tool,
         "plan",
@@ -202,17 +229,18 @@ def plan(
         env=env,
         timeout=_PLAN_TIMEOUT,
         pass_env=_PLAN_ENV,
+        access=access,
     )
     if run.exit_code not in (0, 2):
         target.unlink(missing_ok=True)
         raise ToolError(f"{tool} plan failed. {failure('plan', run).detail}\n{_ENV_HINT}")
     target.chmod(0o600)
     try:
-        data = read_plan(runner, tool, directory, target)
+        data = _read(runner, tool, directory, target, access)
     except ToolError:
         target.unlink(missing_ok=True)
         raise
-    result = _describe(data, directory, environment, tool, workspace.stdout.strip() or "unknown")
+    result = _describe(data, directory, environment, tool, selected.stdout.strip() or "unknown")
     if run.exit_code == 0:
         target.unlink(missing_ok=True)
     command = f"cd {shlex.quote(str(directory))} && {tool} apply {shlex.quote(str(target))}"
@@ -231,13 +259,30 @@ def _providers(version: Run) -> str:
     return f"Providers: {', '.join(names)}." if names else "Uses no provider, so a plan needs no account."
 
 
-def read_plan(runner: Runner, tool: str, directory: Path, file: Path) -> dict[str, Any]:
+def read_plan(runner: Runner, tool: str, workspace: Path, directory: Path, file: Path) -> dict[str, Any]:
     """The whole plan, with values that may be secret. It must not leave this process."""
-    show = runner.run(tool, "show", "-json", str(file), cwd=directory, env=_NEUTRAL, pass_env=_PLAN_ENV)
+    return _read(runner, tool, directory, file, Access(project=workspace, write=(file.parent,)))
+
+
+def _read(runner: Runner, tool: str, directory: Path, file: Path, access: Access) -> dict[str, Any]:
+    pass_env = _PLAN_ENV if access.credentials else ("TF_ENCRYPTION",)
+    show = runner.run(tool, "show", "-json", str(file), cwd=directory, env=_NEUTRAL, pass_env=pass_env, access=access)
     data = parse_json(show)
     if not isinstance(data, dict):
         raise ToolError(f"The plan could not be read. {tail(show)}")
     return data
+
+
+def _plugin_caches() -> list[Path]:
+    """Where init may store providers for all projects, if the user configured that."""
+    settings = os.environ.get("TF_CLI_CONFIG_FILE")
+    files = [Path(settings)] if settings else [Path.home() / ".terraformrc", Path.home() / ".tofurc"]
+    folders = [os.environ.get("TF_PLUGIN_CACHE_DIR", "")]
+    for file in files:
+        if file.is_file():
+            text = file.read_text(encoding="utf-8", errors="replace")
+            folders += re.findall(r'(?m)^\s*plugin_cache_dir\s*=\s*"([^"]+)"', text)
+    return [Path(os.path.expandvars(folder)).expanduser() for folder in folders if folder]
 
 
 def _describe(data: dict[str, Any], directory: Path, environment: str, tool: str, workspace: str) -> PlanResult:

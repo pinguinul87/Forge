@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+from platform_agent.sandbox import Access
 from platform_agent.security.workspace import resolve_inside
 from platform_agent.snapshot import list_files
 from platform_agent.tools.report import (
@@ -29,13 +30,15 @@ _ENV = {
     "ANSIBLE_LOG_PATH": "",
     "PYTHONWARNINGS": "ignore",
 }
-# Inventory scripts and plugins run code and call cloud providers, which checking the syntax does not need.
+# Inventory scripts and plugins call cloud providers, which checking the syntax does not need. Other code of the
+# project still runs then: plugins, and lookups in the name of an imported file. So static checks are isolated.
 _STATIC = {"ANSIBLE_INVENTORY_ENABLED": "ini,yaml,toml", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "False"}
 
 
 def validate(
     runner: Runner,
     cache: Path,
+    workspace: Path,
     directory: Path,
     playbook: str,
     inventory: str | None,
@@ -51,6 +54,7 @@ def validate(
     home = cache / "ansible"
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = {**_ENV, "ANSIBLE_HOME": str(home)}
+    static = Access(project=workspace, write=(home,))
 
     def ansible(*args: str, timeout: float = 120, connect: bool = False) -> Run:
         source = ["-i", str(hosts)] if hosts else []
@@ -63,6 +67,7 @@ def validate(
             env=env if connect else {**env, **_STATIC},
             timeout=timeout,
             pass_env=("ANSIBLE_", "SSH_AUTH_SOCK", "AWS_") if connect else ("ANSIBLE_",),
+            access=None if connect else static,
         )
 
     checks: list[Check] = []
@@ -87,6 +92,7 @@ def validate(
             cwd=directory,
             env=env,
             timeout=180,
+            access=static,
         )
         output = parse_json(run)
         if output is None:

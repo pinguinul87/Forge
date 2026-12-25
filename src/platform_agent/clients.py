@@ -126,7 +126,7 @@ def _configure_claude(path: Path, exists: bool) -> Outcome:
     cli = find_claude()
     if cli is None:
         raise ClientError(f"The Claude Code CLI was not found. {_manual('claude')}")
-    backup = _back_up(path)
+    backup = back_up(path)
     if exists:
         _run_claude(cli, "mcp", "remove", "--scope", "user", NAME)
     entry = server_entry()
@@ -181,13 +181,13 @@ def _edit_file(path: Path, edit: Callable[[str], str]) -> Outcome:
         content = edit(path.read_text(encoding="utf-8") if path.exists() else "")
     except (ValueError, AttributeError, TypeError, TOMLKitError) as error:
         raise ClientError(f"{path} could not be edited ({error}). {_manual(client)}") from error
-    backup = _back_up(path)
+    backup = back_up(path)
     write_private(path, content)
     path.chmod(mode)
     return Outcome("configured", path, backup)
 
 
-def _back_up(path: Path) -> Path | None:
+def back_up(path: Path) -> Path | None:
     if not path.exists():
         return None
     # These files can hold tokens for other servers, so the copy is private from the start.

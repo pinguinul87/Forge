@@ -28,11 +28,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      - &sandbox
+        name: Install the sandbox, and let it create namespaces as other distributions do
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --quiet=2
+          sudo apt-get install --quiet=2 bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - run: python -m pip install --require-hashes -r requirements-dev.lock
       - run: python -m pip install --no-deps --no-build-isolation --editable .
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
+      - run: platform-agent sandbox
       - run: pytest
 
   tools:
@@ -61,6 +69,7 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install --require-hashes -r requirements-dev.lock
       - run: python -m pip install --no-deps --no-build-isolation --editable .
+      - *sandbox
       - run: platform-agent tools install
       - run: kind create cluster --kubeconfig "$RUNNER_TEMP/kubeconfig" --wait 120s
       - name: Download Prometheus
