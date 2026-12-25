@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ai-platform-engineering-agent"
+version = "0.4.0"
+description = "A local MCP server that gives any AI coding client platform engineering skills, runbooks, guardrails and a persistent operations ledger."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "httpx2>=2.18,<3",
+    "jmespath>=1.0,<2",
+    "mcp>=2.4,<3",
+    "pydantic>=2.12,<3",
+    "pyyaml>=6.0.2,<7",
+    "tomlkit>=0.13,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14", "types-PyYAML", "types-jmespath"]
+# What setup.sh needs to install the package itself without downloading unpinned build tools.
+build = ["hatchling>=1.27", "editables>=0.5"]
+
+[project.scripts]
+platform-agent = "platform_agent.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/platform_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "PTH"]
+ignore = ["S603", "S607"] # subprocess is always called with argument lists; tools are resolved from PATH
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S310"]
+
+[tool.mypy]
+strict = true
+files = ["src", "evals"]

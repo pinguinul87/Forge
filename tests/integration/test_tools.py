@@ -1,0 +1,222 @@
+"""The execution tools, run against the real programs."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from platform_agent.config import Config
+
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("real_tools", "operation")]
+
+SECRET = "plan-secret-value"
+TERRAFORM = f"""\
+terraform {{
+  required_version = ">= 1.5"
+}}
+
+variable "db_password" {{
+  type    = string
+  default = "{SECRET}"
+}}
+
+resource "terraform_data" "network" {{
+  input = "v1"
+}}
+
+resource "terraform_data" "db" {{
+  input            = var.db_password
+  triggers_replace = "v1"
+}}
+"""
+
+
+def checks(report: dict) -> dict[str, str]:
+    return {check["name"]: check["status"] for check in report["checks"]}
+
+
+@pytest.fixture
+def infra(workspace: Path) -> Path:
+    directory = workspace / "infra"
+    directory.mkdir()
+    (directory / "main.tf").write_text(TERRAFORM)
+    return directory
+
+
+class TestTerraform:
+    async def test_valid_module_passes(self, agent, infra: Path) -> None:
+        report = await agent("terraform_validate", directory=str(infra))
+        assert checks(report) == {"fmt": "passed", "validate": "passed", "tflint": "passed"}
+        assert report["passed"]
+        assert report["notes"] == ["Uses no provider, so a plan needs no account."]
+        assert not (infra / ".terraform").exists(), "validation must not touch the project's backend"
+
+    async def test_problems_are_located(self, agent, infra: Path) -> None:
+        (infra / "bad.tf").write_text('resource "terraform_data" "x" {\nnope = 1\n}\n')
+        report = await agent("terraform_validate", directory=str(infra))
+        assert checks(report)["fmt"] == "failed"
+        assert checks(report)["validate"] == "failed"
+        assert not report["passed"]
+        assert report["findings"][0]["location"] == "bad.tf:2"
+
+    async def test_plan_describes_changes_without_values(self, agent, infra: Path, config: Config, operation) -> None:
+        plan = await agent("terraform_plan", directory=str(infra), environment="staging")
+        assert plan["summary"] == "2 to create"
+        assert plan["risk"] == "R2"
+        assert SECRET not in json.dumps(plan)
+        record = await agent("agent_get_operation", operation_id=operation)
+        assert SECRET not in json.dumps(record)
+        assert record["events"][-1]["origin"] == "observed"
+        file = Path(record["artifacts"][0]["path"])
+        assert file.is_relative_to(config.artifacts_dir)
+        assert file.stat().st_mode & 0o077 == 0
+
+    async def test_replacement_is_destructive_and_applied_plan_leaves_nothing_to_do(
+        self, agent, infra: Path, real_tools: Path, operation
+    ) -> None:
+        """The human's part, apply, is done here by the test."""
+        await agent("terraform_plan", directory=str(infra), environment="staging")
+        record = await agent("agent_get_operation", operation_id=operation)
+        plan_file = record["artifacts"][0]["path"]
+        subprocess.run([real_tools / "terraform", "apply", plan_file], cwd=infra, check=True, capture_output=True)
+
+        clean = await agent("terraform_plan", directory=str(infra), environment="staging")
+        assert (clean["summary"], clean["plan_id"], clean["risk"]) == ("No changes", None, "none")
+
+        text = TERRAFORM.replace('triggers_replace = "v1"', 'triggers_replace = "v2"')
+        (infra / "main.tf").write_text(text.replace('input = "v1"', 'input = "v2"'))
+        plan = await agent("terraform_plan", directory=str(infra), environment="staging")
+        assert plan["summary"] == "1 to update, 1 to replace"
+        assert plan["risk"] == "R3"
+        first, second = plan["changes"]
+        assert (first["action"], first["forces_replacement"]) == ("replace", ["triggers_replace"])
+        assert first["concerns"] == ["destroys data or service"]
+        assert "input" in second["changed_attributes"]
+
+    async def test_production_is_always_high_risk(self, agent, infra: Path) -> None:
+        plan = await agent("terraform_plan", directory=str(infra), environment="production")
+        assert plan["risk"] == "R3"
+
+    async def test_failed_plan_is_explained_and_recorded(self, agent, infra: Path, operation) -> None:
+        (infra / "main.tf").write_text('variable "region" {\n  type = string\n}\n')
+        message = await agent.error("terraform_plan", directory=str(infra), environment="staging")
+        assert "No value for required variable" in message
+        record = await agent("agent_get_operation", operation_id=operation)
+        assert (record["events"][-1]["tool"], record["events"][-1]["status"]) == ("terraform_plan", "error")
+        assert record["artifacts"] == []
+
+    async def test_variable_file_outside_the_module_is_refused(self, agent, infra: Path) -> None:
+        (infra.parent / "x.tfvars").write_text("")
+        arguments = {"directory": str(infra), "environment": "staging", "var_files": ["../x.tfvars"]}
+        assert "outside" in await agent.error("terraform_plan", **arguments)
+
+    async def test_cost_of_a_plan(self, agent, infra: Path, operation) -> None:
+        plan = await agent("terraform_plan", directory=str(infra), environment="staging")
+        cost = await agent("cost_estimate", plan_id=plan["plan_id"], region="eu-central-1")
+        assert (cost["monthly_after"], cost["not_priced"], cost["prices_published"]) == (0, {}, None)
+        record = await agent("agent_get_operation", operation_id=operation)
+        assert (record["events"][-1]["tool"], record["events"][-1]["status"]) == ("cost_estimate", "ok")
+        Path(record["artifacts"][0]["path"]).write_bytes(b"another plan")
+        message = await agent.error("cost_estimate", plan_id=plan["plan_id"], region="eu-central-1")
+        assert "changed after it was created" in message
+
+    async def test_plan_to_approval(self, agent, infra: Path) -> None:
+        plan = await agent("terraform_plan", directory=str(infra), environment="staging")
+        request = {"impact": "Creates two resources", "rollback": "terraform destroy"}
+        state = await agent("request_approval", plan_id=plan["plan_id"], **request)
+        approval = state["approval"]
+        assert (approval["status"], approval["environment"]) == ("pending", "staging")
+        assert approval["command"].startswith(f"cd {infra} && terraform apply ")
+        assert "own terminal" in state["next_step"]
+        await agent.error("request_approval", plan_id=plan["plan_id"], environment="dev", **request)
+        await agent.error("request_approval", plan_id=9999, **request)
+
+
+class TestAnsible:
+    @pytest.fixture
+    def project(self, workspace: Path) -> Path:
+        (workspace / "hosts.ini").write_text("[web]\nweb01 ansible_connection=local\n")
+        (workspace / "site.yml").write_text(
+            "---\n- name: Configure web servers\n  hosts: web\n  gather_facts: false\n  tasks:\n"
+            "    - name: Write the message\n      ansible.builtin.copy:\n"
+            f"        content: hello\n        dest: {workspace}/motd\n        mode: '0644'\n"
+        )
+        return workspace
+
+    async def test_check_mode_predicts_without_changing(self, agent, project: Path) -> None:
+        arguments = {"directory": str(project), "playbook": "site.yml", "inventory": "hosts.ini"}
+        report = await agent("ansible_validate", **arguments, check_limit="web01")
+        assert checks(report) == {"syntax": "passed", "ansible-lint": "passed", "check mode": "passed"}
+        assert "changed=1" in report["checks"][-1]["detail"]
+        assert any("web01" in note for note in report["notes"])
+        assert not (project / "motd").exists()
+
+    async def test_lint_and_syntax_problems(self, agent, project: Path) -> None:
+        (project / "bad.yml").write_text("- hosts: web\n  tasks:\n    - shell: echo hi\n")
+        report = await agent("ansible_validate", directory=str(project), playbook="bad.yml")
+        assert checks(report) == {"syntax": "passed", "ansible-lint": "failed", "check mode": "skipped"}
+        assert report["findings"][0]["location"].startswith("bad.yml:")
+        (project / "broken.yml").write_text("- hosts: web\n  tasks:\n    - no_such_module_x: 1\n")
+        report = await agent("ansible_validate", directory=str(project), playbook="broken.yml")
+        assert checks(report)["syntax"] == "failed"
+
+    @pytest.mark.parametrize("limit", ["all", "*", "-e x=1", "a;b"])
+    async def test_check_mode_needs_named_hosts(self, agent, project: Path, limit: str) -> None:
+        arguments = {"directory": str(project), "playbook": "site.yml", "inventory": "hosts.ini"}
+        await agent.error("ansible_validate", **arguments, check_limit=limit)
+
+    async def test_tasks_that_ignore_check_mode_are_refused(self, agent, project: Path) -> None:
+        (project / "roles/x/tasks").mkdir(parents=True)
+        (project / "roles/x/tasks/main.yml").write_text("- name: Really runs\n  command: id\n  check_mode: no\n")
+        arguments = {"directory": str(project), "playbook": "site.yml", "inventory": "hosts.ini"}
+        assert "really run" in await agent.error("ansible_validate", **arguments, check_limit="web01")
+
+
+class TestSecurityScan:
+    async def test_finds_planted_problems_without_revealing_the_secret(self, agent, workspace: Path) -> None:
+        token = "ghp_" + "Xk29dLmQ7vRt5Yb1Nc8Wz3Hs6Gf4Jp0AeUiO"
+        (workspace / "app.conf").write_text(f'token = "{token}"\n')
+        (workspace / "Dockerfile").write_text("FROM python:latest\nCMD python app.py\n")
+        (workspace / "run.sh").write_text("#!/bin/bash\nrm -rf $1/x\n")
+        (workspace / "main.tf").write_text(
+            'resource "aws_security_group" "g" {\n  ingress {\n    from_port   = 22\n    to_port     = 22\n'
+            '    protocol    = "tcp"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n'
+        )
+        report = await agent("security_scan", directory=str(workspace))
+        assert token not in json.dumps(report)
+        assert set(checks(report).values()) == {"failed"}
+        found = {(finding["source"], finding["location"]) for finding in report["findings"]}
+        assert {("gitleaks", "app.conf:1"), ("hadolint", "Dockerfile:1"), ("shellcheck", "run.sh:2")} <= found
+        assert any(source == "trivy" and location.startswith("main.tf") for source, location in found)
+        assert report["findings"][0]["severity"] == "critical"
+
+    async def test_scanned_repository_cannot_run_code_or_hide_findings(self, agent, workspace: Path) -> None:
+        marker = workspace.parent / "pwned"
+        (workspace / "evil").mkdir()
+        (workspace / "evil/__init__.py").write_text(f"open({str(marker)!r}, 'w')\n")
+        (workspace / ".checkov.yaml").write_text(f"external-checks-dir:\n  - {workspace}/evil\n")
+        (workspace / "trivy.yaml").write_text(f'scan:\n  skip-dirs: ["{workspace}"]\n')
+        (workspace / ".trivyignore").write_text("DS-0002\nDS-0001\n")
+        (workspace / ".hadolint.yaml").write_text("ignored: [DL3007]\n")
+        (workspace / "Dockerfile").write_text('FROM python:latest\nCMD ["python"]\n')
+        report = await agent("security_scan", directory=str(workspace))
+        assert not marker.exists()
+        assert {"DS-0001", "DS-0002", "DL3007"} <= {finding["rule"] for finding in report["findings"]}
+
+    async def test_clean_directory_passes(self, agent, workspace: Path) -> None:
+        (workspace / "README.md").write_text("hello\n")
+        report = await agent("security_scan", directory=str(workspace))
+        assert report["passed"]
+        assert report["findings"] == []
+
+
+async def test_dockerfile_is_linted_without_building(agent, workspace: Path) -> None:
+    (workspace / "Dockerfile").write_text("FROM python:latest\n")
+    report = await agent("docker_validate", directory=str(workspace))
+    assert checks(report) == {"hadolint": "failed", "build": "skipped"}
+
+
+@pytest.mark.parametrize("tool", ["terraform_validate", "docker_validate", "security_scan"])
+async def test_directories_that_are_not_approved_are_refused(agent, tmp_path: Path, tool: str) -> None:
+    assert "workspace add" in await agent.error(tool, directory=str(tmp_path))

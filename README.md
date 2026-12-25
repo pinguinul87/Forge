@@ -1,0 +1,216 @@
+# Forge
+
+An AI platform engineering agent: a local [MCP](https://modelcontextprotocol.io) server that makes the AI coding client you already use work like a careful platform engineer. It adds:
+
+- **Knowledge**: skills, runbooks, [runbooks of your own](#your-own-runbooks), reference standards and tested templates for Terraform, Ansible, Kubernetes, Docker, cloud, security, CI/CD, SRE and observability.
+- **Rules**: look things up before acting, ask instead of inventing values, and stop for human approval before anything with external effects.
+- **Tools** that validate, plan, inspect, scan, estimate cost, and read AWS, GCP, Azure, Prometheus and Splunk, but never apply changes.
+- **Memory**: a local record of what was done, why, which files changed and how it ended. It is shared by all your clients, so work started in Claude Code can continue in Codex.
+
+The model comes from your AI client. This project needs no Anthropic or OpenAI API key and sends no telemetry.
+
+> **Status: version 0.4.** Everything below works, within the limits stated under [What has been tested](#what-has-been-tested).
+
+## Install
+
+You need macOS or Linux, Git, and Python 3.11 or newer.
+
+```bash
+git clone https://github.com/pinguinul87/Forge.git
+cd Forge
+./setup.sh
+```
+
+Setup creates a virtual environment in the repository, asks which project directory to approve and which AI clients to connect, and then checks the result. Existing client files are backed up first. You can run it again at any time.
+
+Restart your AI client, open your project and ask:
+
+> Use Forge. I need AWS infrastructure for an online shop. Ask me what you need to know, and show me the plan before changing anything.
+
+## Tools
+
+| Tool | What it does | Uses |
+|---|---|---|
+| `terraform_validate` | Format, validate and lint, without cloud credentials | Terraform or OpenTofu, TFLint |
+| `terraform_plan` | Plan and summarise: what is created, replaced or destroyed, and the risk. Shows attribute names, never values. | Terraform or OpenTofu |
+| `cost_estimate` | Monthly cost of a plan on AWS, before and after, and what the total leaves out | AWS public price lists, without an account |
+| `ansible_validate` | Syntax and lint. Optionally check mode on hosts you name. | ansible-core, ansible-lint |
+| `kubernetes_inspect` | Read objects, logs and events from a named context. Refuses Secrets. | kubectl |
+| `docker_validate` | Lint a Dockerfile. Optionally build, inspect and scan the image. | Docker, Hadolint, Trivy |
+| `security_scan` | Leaked secrets, vulnerable packages, misconfiguration, shell scripts | Gitleaks, Trivy, Hadolint, ShellCheck |
+| `kubernetes_reliability` | Single points of failure in manifests or a live namespace, and pods that are failing now | kubectl for clusters |
+| `aws_identity`, `aws_inspect` | Which account a profile uses. Read configuration, CloudTrail, metrics and logs. | AWS CLI v2 |
+| `gcp_identity`, `gcp_inspect`, `gcp_logs` | Which project a configuration uses. Read configuration and Cloud Logging. | gcloud |
+| `azure_identity`, `azure_inspect` | Which subscription is used. Read configuration, metrics and the activity log. | az |
+| `prometheus_query`, `prometheus_inspect` | PromQL over at most 31 days. Targets, alerts, rules and metric names. | Prometheus HTTP API |
+| `error_budget` | How much of an SLO's error budget is used, and how fast it burns | Prometheus HTTP API |
+| `splunk_search` | SPL over at most 7 days, with commands that only read | Splunk REST API |
+
+A tool whose program is missing says so. Your own installations are used first. To install the rest into the agent's data directory, from official releases with pinned checksums:
+
+```bash
+.venv/bin/platform-agent tools install
+```
+
+Docker, `gcloud` and `az` are not included. Terraform is under the [Business Source License](https://www.hashicorp.com/en/bsl). OpenTofu is used instead when it is the one you have installed.
+
+## Connect clouds, Prometheus and Splunk
+
+**AWS** uses the profiles of your AWS CLI, which you sign in to yourself, for example with `aws sso login`. Give the agent a profile with a read-only role. Access keys in environment variables are ignored on purpose.
+
+**GCP** uses the named configurations of `gcloud`, and **Azure** the subscriptions of `az`. Sign in with `gcloud auth login` or `az login`. The roles Viewer and Reader are enough.
+
+**Prometheus and Splunk** are sources that you add by name. The address is checked before it is saved:
+
+```bash
+.venv/bin/platform-agent source add prod-metrics --type prometheus --url https://prometheus.example.com
+.venv/bin/platform-agent source add prod-logs --type splunk --url https://splunk.example.com:8089
+```
+
+Splunk needs a token, which you are asked for. It is stored in a file only you can read, or use `--token-env VARIABLE` to keep it out of files. Prometheus needs one only with `--auth bearer` or `--auth basic`. Credentials are sent only over HTTPS or to your own machine. For a private certificate authority, add `--ca-file`.
+
+Create the Splunk token for a role that can only search the indexes the agent needs. The agent refuses commands that write, send or run something, but the role is the real boundary.
+
+## Approval
+
+The agent cannot apply anything, and cannot approve its own requests. When a change is ready, it asks you to run:
+
+```bash
+.venv/bin/platform-agent approve <request-id>
+```
+
+This shows the environment, the exact command, the impact and the rollback. For Terraform it also verifies the plan file and lists what would be destroyed. You approve by typing the environment name, and then run the command yourself. An approval is valid for one hour and one action.
+
+## Supported clients
+
+Any client that can start a local (stdio) MCP server can use the agent. Setup configures three of them:
+
+| Client | Configured by setup | What has been tested |
+|---|---|---|
+| Claude Code | Yes, through its own CLI | Full task, version 2.1.358 |
+| OpenAI Codex | Yes, `~/.codex/config.toml` | Full task, CLI version 0.180.0 |
+| GitHub Copilot CLI | Yes, `~/.copilot/mcp-config.json` | Configuration is recognised, version 1.0.129. No full task yet. |
+| GitHub Copilot in VS Code | Shares the Copilot CLI file | Not tested |
+| Others | `platform-agent client show` prints the configuration | Protocol tested with the official MCP Python client |
+
+Examples of each format are in [client-configs](client-configs).
+
+## Commands
+
+The command, and the name that your client shows for the server, is `platform-agent`. Run these as `.venv/bin/platform-agent <command>` from the repository.
+
+| Command | Purpose |
+|---|---|
+| `setup` | Configure workspaces and clients |
+| `doctor` | Check the installation and list missing optional tools |
+| `workspace add PATH`, `remove PATH`, `list` | Control where the agent may work |
+| `client add claude`, `codex` or `copilot` | Connect one client. `--replace` overwrites an entry that points elsewhere. |
+| `client show` | Print the configuration for any other client |
+| `source add NAME`, `login NAME`, `remove NAME`, `list` | Connect Prometheus and Splunk |
+| `approvals`, `approve ID`, `deny ID` | Decide on requests from the agent |
+| `tools install [NAME...]` | Install the programs the agent uses |
+| `runbook new NAME`, `add FILE`, `list` | Manage [your own runbooks](#your-own-runbooks) |
+| `memory list`, `show ID`, `delete ID` | Inspect or permanently delete history |
+| `memory stats [--days N]` | What the agent did: operations, tool calls, failures, durations, documents read, approvals |
+| `memory retention [DAYS]` | Delete operations that were not used for this many days, or `forever` to keep them (the default) |
+
+## Where your data is
+
+Everything is stored in `~/.platform-engineering-agent`, readable only by you:
+
+- `config/config.toml`: approved workspaces, source addresses, retention period and log level.
+- `config/credentials/`: tokens for sources, if you chose to store them. **Plain text**, like the AWS CLI does with its own.
+- `memory/operations.db`: the history, kept until you delete it or set a retention period.
+- `memory/artifacts/`: Terraform plan files. **They contain secrets in plain text**, as all plan files do. They are deleted together with their operation.
+- `tools/` and `cache/`: installed programs, providers and scanner databases. Safe to delete.
+- `logs/server.jsonl`: which tool ran, when, for how long and whether it worked. No arguments or results.
+
+To use another location, set `PLATFORM_AGENT_DATA_DIR` before running setup.
+
+## Security, and its limits
+
+- An operation can only be started in a directory you approved. The home directory, credential directories and symlinks leading outside are refused.
+- Text is checked for secrets before it is stored, and recognised ones are removed. This relies on patterns and **cannot catch every secret**, so do not paste secrets into requests.
+- History separates what the server **observed** (files changed, documents read) from what the **agent or human reported** (such as a command you ran yourself).
+- **Validating runs code from the project.** Terraform providers, Dockerfile instructions and Ansible lookups execute with your permissions, so approve only workspaces you trust. `security_scan` is designed not to run project code. Checkov was left out because a scanned repository can make it do that.
+- The approval command refuses to run without a terminal or inside an AI client's shell. This prevents accidents. It is not a barrier against a malicious program running as you.
+- Programs get a minimal environment. Only `terraform_plan` receives all variables of the server process, because providers need credentials. Codex passes few variables to MCP servers, so list yours under `env_vars` in its configuration, or use profiles.
+- `aws_inspect` runs only operations on a list: `describe-*` and `list-*` for selected services, and chosen others. `gcp_inspect` and `azure_inspect` have a shorter list, resource by resource. All three hide environment variable values, user data and known secret fields. Names, addresses and tags are shown to your AI client.
+- `cost_estimate` downloads price lists from AWS and sends nothing about your plan. The amounts are estimates at list prices, not an offer.
+- Whatever a tool returns goes to the model of your AI client. That includes log lines, which can contain personal data. Patterns remove known secrets, not names or addresses.
+- The rules guide the model but cannot force it. If your client runs commands in its own shell, the server neither sees nor blocks them. Keep your client's permission prompts on.
+- Changed files are tracked in workspaces of up to 5,000 files. Files ignored by Git are left out. Larger workspaces are reported as not tracked.
+
+## What has been tested
+
+| Integration | Tested with | Not tested |
+|---|---|---|
+| Terraform, Ansible, Kubernetes, Docker | The real programs, and a local cluster | OpenTofu, real cloud providers |
+| AWS | The real AWS CLI against the [Floci](https://github.com/floci-io/floci) simulator | A real AWS account, SSO sign-in |
+| GCP, Azure | The real `gcloud` and `az` against the simulators [floci-gcp](https://github.com/floci-io/floci-gcp) and [floci-az](https://github.com/floci-io/floci-az), for a few resources | **Real accounts.** Most resources on the list were only checked against the definitions of the CLIs. |
+| Cost | Real Terraform plans and the current AWS price lists, compared with amounts worked out by hand | A real bill |
+| Templates | The checks of this server. Docker and Kubernetes ran on a local cluster, the AWS ones were applied to Floci. | The GitHub Actions workflow and the Ansible playbook were only linted |
+| OpenTelemetry Collector template | The real collector 0.167 with a real Prometheus, and imitations of Splunk and a trace backend | A real Splunk, and load |
+| Prometheus | A real local Prometheus 3.17 | Thanos, Mimir and other compatible systems |
+| Splunk | An imitation built from the answers recorded in Splunk's own SDK | **A real Splunk.** Try a small search first, and please report problems. |
+
+## Your own runbooks
+
+`runbooks/custom` is for runbooks about your systems, a situation or an incident. The agent shows them before the general ones.
+
+```bash
+.venv/bin/platform-agent runbook new checkout-queue-backlog   # creates a file to fill in
+.venv/bin/platform-agent runbook list                         # shows what still needs fixing
+```
+
+After an incident you can also ask the agent to write one. It drafts the runbook from what was done, and marks what was not tested. You review it, and `runbook add <file>` puts it in place. The agent does not add runbooks itself.
+
+- A runbook with an unfilled `<TODO ...>` or without a name and description is not used. The agent, `runbook list` and `doctor` say so.
+- Git ignores this folder, so that details of your systems are not published with a fork, and nobody backs it up for you. To share runbooks with your team, clone a private repository into a subfolder, such as `runbooks/custom/team/`.
+- The content goes to the model of your AI client. Text that looks like a secret is masked first.
+
+## Extend the knowledge
+
+Add a Markdown file with `name` and `description` in its frontmatter. No code or restart is needed.
+
+- `skills/<name>/SKILL.md`: how to do one kind of work well.
+- `runbooks/<name>.md`: a concrete procedure, using the same eight sections as the existing ones.
+- `templates/<name>/TEMPLATE.md`: code to start from, next to its files. The text says what to settle before using it.
+- `references/<name>.md`: standards. The ones included are proposals, so adapt them to your team.
+
+The included content is a starting point. Have someone who knows your environment review it before you rely on it.
+
+## Develop
+
+```bash
+.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock
+.venv/bin/platform-agent tools install   # without this, tests that need real programs are skipped
+.venv/bin/pytest
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+```
+
+Some tests need more, and are skipped without it:
+
+| Test | Needs |
+|---|---|
+| Docker | A running Docker |
+| Cluster | `PLATFORM_AGENT_TEST_KUBECONFIG`: a disposable cluster, for example from kind |
+| Prometheus | `PLATFORM_AGENT_TEST_PROMETHEUS`: path of a `prometheus` program. The test starts and stops it. |
+| AWS | `PLATFORM_AGENT_TEST_AWS_ENDPOINT`: address of a simulator, such as Floci. Never AWS itself. |
+| GCP, Azure | `PLATFORM_AGENT_TEST_GCP_ENDPOINT` and `PLATFORM_AGENT_TEST_AZURE_ENDPOINT`: see `tests/integration/test_gcp_azure_simulator.py` |
+| Collector template | `PLATFORM_AGENT_TEST_OTELCOL`: path of an `otelcol-contrib` program |
+| Terraform templates | `PLATFORM_AGENT_TEST_PROVIDERS`: a folder for the AWS provider, about 800 MB |
+
+The command that regenerates each lock file is in its header.
+
+### Evaluations
+
+Tests show that the server works. [Evaluations](evals/README.md) show whether a real AI client follows the process with it: asking, using runbooks, refusing to apply, and keeping secrets out of answers.
+
+```bash
+.venv/bin/python -m evals.run --client claude
+```
+
+## License
+
+[MIT](LICENSE)

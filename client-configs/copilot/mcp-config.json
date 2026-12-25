@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "platform-agent": {
+      "type": "local",
+      "command": "/path/to/Forge/.venv/bin/platform-agent",
+      "args": ["serve"],
+      "tools": ["*"]
+    }
+  }
+}

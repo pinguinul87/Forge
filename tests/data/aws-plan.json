@@ -1,0 +1,997 @@
+{
+ "resource_changes": [
+  {
+   "address": "aws_autoscaling_group.workers",
+   "mode": "managed",
+   "type": "aws_autoscaling_group",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "availability_zones": [
+      "eu-central-1a"
+     ],
+     "capacity_rebalance": null,
+     "context": null,
+     "default_instance_warmup": null,
+     "desired_capacity": 3,
+     "desired_capacity_type": null,
+     "enabled_metrics": null,
+     "force_delete": false,
+     "force_delete_warm_pool": false,
+     "health_check_grace_period": 300,
+     "ignore_failed_scaling_activities": false,
+     "initial_lifecycle_hook": [],
+     "instance_maintenance_policy": [],
+     "instance_refresh": [],
+     "launch_configuration": null,
+     "launch_template": [
+      {}
+     ],
+     "max_instance_lifetime": null,
+     "max_size": 6,
+     "metrics_granularity": "1Minute",
+     "min_elb_capacity": null,
+     "min_size": 1,
+     "placement_group": null,
+     "protect_from_scale_in": false,
+     "region": "eu-central-1",
+     "suspended_processes": null,
+     "tag": [],
+     "termination_policies": null,
+     "timeouts": null,
+     "wait_for_capacity_timeout": "10m",
+     "wait_for_elb_capacity": null,
+     "warm_pool": []
+    }
+   }
+  },
+  {
+   "address": "aws_db_instance.db",
+   "mode": "managed",
+   "type": "aws_db_instance",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "allocated_storage": 100,
+     "allow_major_version_upgrade": null,
+     "apply_immediately": false,
+     "auto_minor_version_upgrade": true,
+     "blue_green_update": [],
+     "copy_tags_to_snapshot": false,
+     "custom_iam_instance_profile": null,
+     "customer_owned_ip_enabled": null,
+     "dedicated_log_volume": false,
+     "delete_automated_backups": true,
+     "deletion_protection": null,
+     "domain": null,
+     "domain_auth_secret_arn": null,
+     "domain_dns_ips": null,
+     "domain_iam_role_name": null,
+     "domain_ou": null,
+     "enabled_cloudwatch_logs_exports": null,
+     "engine": "postgres",
+     "final_snapshot_identifier": null,
+     "iam_database_authentication_enabled": null,
+     "identifier": "shop",
+     "instance_class": "db.m5.4xlarge",
+     "manage_master_user_password": null,
+     "max_allocated_storage": null,
+     "monitoring_interval": 0,
+     "multi_az": true,
+     "password": "plan-secret-value",
+     "password_wo": null,
+     "password_wo_version": null,
+     "performance_insights_enabled": false,
+     "publicly_accessible": false,
+     "region": "eu-central-1",
+     "replicate_source_db": null,
+     "replicate_source_db_cluster": null,
+     "restore_to_point_in_time": [],
+     "s3_import": [],
+     "skip_final_snapshot": true,
+     "storage_encrypted": null,
+     "storage_type": "gp3",
+     "tags": null,
+     "timeouts": null,
+     "upgrade_storage_config": null,
+     "username": "shop",
+     "warning_event_categories": null
+    }
+   }
+  },
+  {
+   "address": "aws_ecs_cluster.main",
+   "mode": "managed",
+   "type": "aws_ecs_cluster",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "configuration": [],
+     "name": "shop",
+     "region": "eu-central-1",
+     "service_connect_defaults": [],
+     "tags": null
+    }
+   }
+  },
+  {
+   "address": "aws_elasticache_replication_group.cache",
+   "mode": "managed",
+   "type": "aws_elasticache_replication_group",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "auth_token": null,
+     "auth_token_update_strategy": null,
+     "auth_token_wo": null,
+     "auth_token_wo_version": null,
+     "automatic_failover_enabled": false,
+     "description": "shop",
+     "engine": "valkey",
+     "final_snapshot_identifier": null,
+     "kms_key_id": null,
+     "log_delivery_configuration": [],
+     "multi_az_enabled": false,
+     "node_type": "cache.t4g.small",
+     "notification_topic_arn": null,
+     "num_cache_clusters": 2,
+     "port": null,
+     "preferred_cache_cluster_azs": null,
+     "region": "eu-central-1",
+     "replication_group_id": "shop",
+     "snapshot_arns": null,
+     "snapshot_name": null,
+     "snapshot_retention_limit": null,
+     "tags": null,
+     "timeouts": null,
+     "user_group_ids": null
+    }
+   }
+  },
+  {
+   "address": "aws_instance.web[0]",
+   "mode": "managed",
+   "type": "aws_instance",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "ami": "ami-12345678",
+     "credit_specification": [],
+     "force_destroy": false,
+     "get_password_data": false,
+     "hibernation": null,
+     "instance_type": "t3.medium",
+     "launch_template": [],
+     "region": "eu-central-1",
+     "root_block_device": [
+      {
+       "delete_on_termination": true,
+       "tags": null,
+       "volume_size": 50,
+       "volume_type": "gp3"
+      }
+     ],
+     "source_dest_check": true,
+     "tags": null,
+     "timeouts": null,
+     "user_data": null,
+     "user_data_replace_on_change": false,
+     "volume_tags": null
+    }
+   }
+  },
+  {
+   "address": "aws_instance.web[1]",
+   "mode": "managed",
+   "type": "aws_instance",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "ami": "ami-12345678",
+     "credit_specification": [],
+     "force_destroy": false,
+     "get_password_data": false,
+     "hibernation": null,
+     "instance_type": "t3.medium",
+     "launch_template": [],
+     "region": "eu-central-1",
+     "root_block_device": [
+      {
+       "delete_on_termination": true,
+       "tags": null,
+       "volume_size": 50,
+       "volume_type": "gp3"
+      }
+     ],
+     "source_dest_check": true,
+     "tags": null,
+     "timeouts": null,
+     "user_data": null,
+     "user_data_replace_on_change": false,
+     "volume_tags": null
+    }
+   }
+  },
+  {
+   "address": "aws_kms_key.main",
+   "mode": "managed",
+   "type": "aws_kms_key",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "bypass_policy_lockout_safety_check": false,
+     "custom_key_store_id": null,
+     "customer_master_key_spec": "SYMMETRIC_DEFAULT",
+     "deletion_window_in_days": null,
+     "enable_key_rotation": false,
+     "is_enabled": true,
+     "key_usage": "ENCRYPT_DECRYPT",
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null,
+     "xks_key_id": null
+    }
+   }
+  },
+  {
+   "address": "aws_launch_template.workers",
+   "mode": "managed",
+   "type": "aws_launch_template",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "block_device_mappings": [],
+     "capacity_reservation_specification": [],
+     "cpu_options": [],
+     "credit_specification": [],
+     "description": null,
+     "disable_api_stop": null,
+     "disable_api_termination": null,
+     "ebs_optimized": null,
+     "enclave_options": [],
+     "hibernation_options": [],
+     "iam_instance_profile": [],
+     "image_id": "ami-12345678",
+     "instance_initiated_shutdown_behavior": null,
+     "instance_market_options": [],
+     "instance_requirements": [],
+     "instance_type": "m7g.large",
+     "kernel_id": null,
+     "key_name": null,
+     "license_specification": [],
+     "maintenance_options": [],
+     "monitoring": [],
+     "network_interfaces": [],
+     "network_performance_options": [],
+     "placement": [],
+     "private_dns_name_options": [],
+     "ram_disk_id": null,
+     "region": "eu-central-1",
+     "secondary_interfaces": [],
+     "security_group_names": null,
+     "tag_specifications": [],
+     "tags": null,
+     "update_default_version": null,
+     "user_data": null,
+     "vpc_security_group_ids": null
+    }
+   }
+  },
+  {
+   "address": "aws_mq_broker.mq",
+   "mode": "managed",
+   "type": "aws_mq_broker",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "apply_immediately": false,
+     "auto_minor_version_upgrade": false,
+     "broker_name": "mq",
+     "data_replication_primary_broker_arn": null,
+     "deployment_mode": "SINGLE_INSTANCE",
+     "encryption_options": [],
+     "engine_type": "RabbitMQ",
+     "engine_version": "3.13",
+     "host_instance_type": "mq.m5.large",
+     "ldap_server_metadata": [],
+     "logs": [],
+     "publicly_accessible": false,
+     "region": "eu-central-1",
+     "resource_share_arns": null,
+     "security_groups": null,
+     "tags": null,
+     "timeouts": null,
+     "user": [
+      {
+       "console_access": false,
+       "groups": [],
+       "password": "plan-secret-value",
+       "replication_user": false,
+       "username": "shop"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "aws_s3_bucket.files",
+   "mode": "managed",
+   "type": "aws_s3_bucket",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "bucket": "shop-files",
+     "force_destroy": false,
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null
+    }
+   }
+  },
+  {
+   "address": "aws_secretsmanager_secret.db",
+   "mode": "managed",
+   "type": "aws_secretsmanager_secret",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "description": null,
+     "force_overwrite_replica_secret": false,
+     "kms_key_id": null,
+     "name": "db",
+     "recovery_window_in_days": 30,
+     "region": "eu-central-1",
+     "replica": [],
+     "tags": null,
+     "type": null
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_ecs_service.api",
+   "mode": "managed",
+   "type": "aws_ecs_service",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "alarms": [],
+     "capacity_provider_strategy": [],
+     "deployment_circuit_breaker": [],
+     "deployment_controller": [],
+     "deployment_maximum_percent": 200,
+     "deployment_minimum_healthy_percent": 100,
+     "desired_count": 2,
+     "enable_ecs_managed_tags": false,
+     "enable_execute_command": false,
+     "force_delete": null,
+     "force_new_deployment": null,
+     "health_check_grace_period_seconds": null,
+     "launch_type": "FARGATE",
+     "load_balancer": [],
+     "name": "api",
+     "network_configuration": [],
+     "ordered_placement_strategy": [],
+     "placement_constraints": [],
+     "propagate_tags": null,
+     "region": "eu-central-1",
+     "scheduling_strategy": "REPLICA",
+     "service_connect_configuration": [],
+     "service_registries": [],
+     "sigint_rollback": null,
+     "tags": null,
+     "timeouts": null,
+     "volume_configuration": [],
+     "vpc_lattice_configurations": [],
+     "wait_for_steady_state": false
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_ecs_task_definition.api",
+   "mode": "managed",
+   "type": "aws_ecs_task_definition",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "container_definitions": "[{\"image\":\"nginx\",\"name\":\"api\"}]",
+     "cpu": "512",
+     "ephemeral_storage": [],
+     "execution_role_arn": null,
+     "family": "api",
+     "ipc_mode": null,
+     "memory": "1024",
+     "network_mode": "awsvpc",
+     "pid_mode": null,
+     "placement_constraints": [],
+     "proxy_configuration": [],
+     "region": "eu-central-1",
+     "requires_compatibilities": [
+      "FARGATE"
+     ],
+     "runtime_platform": [],
+     "skip_destroy": false,
+     "tags": null,
+     "task_role_arn": null,
+     "track_latest": false,
+     "volume": []
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_eip.nat",
+   "mode": "managed",
+   "type": "aws_eip",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "address": null,
+     "associate_with_private_ip": null,
+     "customer_owned_ipv4_pool": null,
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_lb.web",
+   "mode": "managed",
+   "type": "aws_lb",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "access_logs": [],
+     "client_keep_alive": 3600,
+     "connection_logs": [],
+     "customer_owned_ipv4_pool": null,
+     "desync_mitigation_mode": "defensive",
+     "dns_record_client_routing_policy": null,
+     "drop_invalid_header_fields": false,
+     "enable_cross_zone_load_balancing": null,
+     "enable_deletion_protection": false,
+     "enable_http2": true,
+     "enable_tls_version_and_cipher_suite_headers": false,
+     "enable_waf_fail_open": false,
+     "enable_xff_client_port": false,
+     "enable_zonal_shift": false,
+     "health_check_logs": [],
+     "idle_timeout": 60,
+     "ipam_pools": [],
+     "load_balancer_type": "application",
+     "minimum_load_balancer_capacity": [],
+     "name": "web",
+     "preserve_host_header": false,
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null,
+     "xff_header_processing_mode": "append"
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_nat_gateway.main",
+   "mode": "managed",
+   "type": "aws_nat_gateway",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "availability_zone_address": [],
+     "connectivity_type": "public",
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_subnet.a[\"eu.a\"]",
+   "mode": "managed",
+   "type": "aws_subnet",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "assign_ipv6_address_on_creation": false,
+     "cidr_block": "10.0.1.0/24",
+     "customer_owned_ipv4_pool": null,
+     "enable_dns64": false,
+     "enable_lni_at_device_index": null,
+     "enable_resource_name_dns_a_record_on_launch": false,
+     "enable_resource_name_dns_aaaa_record_on_launch": false,
+     "ipv4_ipam_pool_id": null,
+     "ipv4_netmask_length": null,
+     "ipv6_ipam_pool_id": null,
+     "ipv6_native": false,
+     "ipv6_netmask_length": null,
+     "map_customer_owned_ip_on_launch": null,
+     "map_public_ip_on_launch": false,
+     "outpost_arn": null,
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_subnet.a[\"eu.b\"]",
+   "mode": "managed",
+   "type": "aws_subnet",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "assign_ipv6_address_on_creation": false,
+     "cidr_block": "10.0.2.0/24",
+     "customer_owned_ipv4_pool": null,
+     "enable_dns64": false,
+     "enable_lni_at_device_index": null,
+     "enable_resource_name_dns_a_record_on_launch": false,
+     "enable_resource_name_dns_aaaa_record_on_launch": false,
+     "ipv4_ipam_pool_id": null,
+     "ipv4_netmask_length": null,
+     "ipv6_ipam_pool_id": null,
+     "ipv6_native": false,
+     "ipv6_netmask_length": null,
+     "map_customer_owned_ip_on_launch": null,
+     "map_public_ip_on_launch": false,
+     "outpost_arn": null,
+     "region": "eu-central-1",
+     "tags": null,
+     "timeouts": null
+    }
+   }
+  },
+  {
+   "address": "module.net.aws_vpc.main",
+   "mode": "managed",
+   "type": "aws_vpc",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "assign_generated_ipv6_cidr_block": null,
+     "cidr_block": "10.0.0.0/16",
+     "enable_dns_support": true,
+     "instance_tenancy": "default",
+     "ipv4_ipam_pool_id": null,
+     "ipv4_netmask_length": null,
+     "ipv6_ipam_pool_id": null,
+     "ipv6_netmask_length": null,
+     "region": "eu-central-1",
+     "tags": null
+    }
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "aws_autoscaling_group.workers",
+     "mode": "managed",
+     "type": "aws_autoscaling_group",
+     "name": "workers",
+     "provider_config_key": "aws",
+     "expressions": {
+      "availability_zones": {
+       "constant_value": [
+        "eu-central-1a"
+       ]
+      },
+      "desired_capacity": {
+       "constant_value": 3
+      },
+      "launch_template": [
+       {
+        "id": {
+         "references": [
+          "aws_launch_template.workers.id",
+          "aws_launch_template.workers"
+         ]
+        }
+       }
+      ],
+      "max_size": {
+       "constant_value": 6
+      },
+      "min_size": {
+       "constant_value": 1
+      }
+     },
+     "schema_version": 1
+    },
+    {
+     "address": "aws_db_instance.db",
+     "mode": "managed",
+     "type": "aws_db_instance",
+     "name": "db",
+     "provider_config_key": "aws",
+     "expressions": {
+      "allocated_storage": {
+       "constant_value": 100
+      },
+      "engine": {
+       "constant_value": "postgres"
+      },
+      "identifier": {
+       "constant_value": "shop"
+      },
+      "instance_class": {
+       "constant_value": "db.m5.4xlarge"
+      },
+      "multi_az": {
+       "constant_value": true
+      },
+      "password": {
+       "constant_value": "plan-secret-value"
+      },
+      "skip_final_snapshot": {
+       "constant_value": true
+      },
+      "storage_type": {
+       "constant_value": "gp3"
+      },
+      "username": {
+       "constant_value": "shop"
+      }
+     },
+     "schema_version": 2
+    },
+    {
+     "address": "aws_ecs_cluster.main",
+     "mode": "managed",
+     "type": "aws_ecs_cluster",
+     "name": "main",
+     "provider_config_key": "aws",
+     "expressions": {
+      "name": {
+       "constant_value": "shop"
+      }
+     },
+     "schema_version": 0
+    },
+    {
+     "address": "aws_elasticache_replication_group.cache",
+     "mode": "managed",
+     "type": "aws_elasticache_replication_group",
+     "name": "cache",
+     "provider_config_key": "aws",
+     "expressions": {
+      "description": {
+       "constant_value": "shop"
+      },
+      "engine": {
+       "constant_value": "valkey"
+      },
+      "node_type": {
+       "constant_value": "cache.t4g.small"
+      },
+      "num_cache_clusters": {
+       "constant_value": 2
+      },
+      "replication_group_id": {
+       "constant_value": "shop"
+      }
+     },
+     "schema_version": 3
+    },
+    {
+     "address": "aws_instance.web",
+     "mode": "managed",
+     "type": "aws_instance",
+     "name": "web",
+     "provider_config_key": "aws",
+     "expressions": {
+      "ami": {
+       "constant_value": "ami-12345678"
+      },
+      "instance_type": {
+       "constant_value": "t3.medium"
+      },
+      "root_block_device": [
+       {
+        "volume_size": {
+         "constant_value": 50
+        },
+        "volume_type": {
+         "constant_value": "gp3"
+        }
+       }
+      ]
+     },
+     "schema_version": 2,
+     "count_expression": {
+      "constant_value": 2
+     }
+    },
+    {
+     "address": "aws_kms_key.main",
+     "mode": "managed",
+     "type": "aws_kms_key",
+     "name": "main",
+     "provider_config_key": "aws",
+     "schema_version": 0
+    },
+    {
+     "address": "aws_launch_template.workers",
+     "mode": "managed",
+     "type": "aws_launch_template",
+     "name": "workers",
+     "provider_config_key": "aws",
+     "expressions": {
+      "image_id": {
+       "constant_value": "ami-12345678"
+      },
+      "instance_type": {
+       "constant_value": "m7g.large"
+      }
+     },
+     "schema_version": 1
+    },
+    {
+     "address": "aws_mq_broker.mq",
+     "mode": "managed",
+     "type": "aws_mq_broker",
+     "name": "mq",
+     "provider_config_key": "aws",
+     "expressions": {
+      "broker_name": {
+       "constant_value": "mq"
+      },
+      "engine_type": {
+       "constant_value": "RabbitMQ"
+      },
+      "engine_version": {
+       "constant_value": "3.13"
+      },
+      "host_instance_type": {
+       "constant_value": "mq.m5.large"
+      },
+      "user": [
+       {
+        "password": {
+         "constant_value": "plan-secret-value"
+        },
+        "username": {
+         "constant_value": "shop"
+        }
+       }
+      ]
+     },
+     "schema_version": 0
+    },
+    {
+     "address": "aws_s3_bucket.files",
+     "mode": "managed",
+     "type": "aws_s3_bucket",
+     "name": "files",
+     "provider_config_key": "aws",
+     "expressions": {
+      "bucket": {
+       "constant_value": "shop-files"
+      }
+     },
+     "schema_version": 0
+    },
+    {
+     "address": "aws_secretsmanager_secret.db",
+     "mode": "managed",
+     "type": "aws_secretsmanager_secret",
+     "name": "db",
+     "provider_config_key": "aws",
+     "expressions": {
+      "name": {
+       "constant_value": "db"
+      }
+     },
+     "schema_version": 0
+    }
+   ],
+   "module_calls": {
+    "net": {
+     "source": "./net",
+     "module": {
+      "resources": [
+       {
+        "address": "aws_ecs_service.api",
+        "mode": "managed",
+        "type": "aws_ecs_service",
+        "name": "api",
+        "provider_config_key": "aws",
+        "expressions": {
+         "desired_count": {
+          "constant_value": 2
+         },
+         "launch_type": {
+          "constant_value": "FARGATE"
+         },
+         "name": {
+          "constant_value": "api"
+         },
+         "task_definition": {
+          "references": [
+           "aws_ecs_task_definition.api.arn",
+           "aws_ecs_task_definition.api"
+          ]
+         }
+        },
+        "schema_version": 1
+       },
+       {
+        "address": "aws_ecs_task_definition.api",
+        "mode": "managed",
+        "type": "aws_ecs_task_definition",
+        "name": "api",
+        "provider_config_key": "aws",
+        "expressions": {
+         "container_definitions": {},
+         "cpu": {
+          "constant_value": "512"
+         },
+         "family": {
+          "constant_value": "api"
+         },
+         "memory": {
+          "constant_value": "1024"
+         },
+         "network_mode": {
+          "constant_value": "awsvpc"
+         },
+         "requires_compatibilities": {
+          "constant_value": [
+           "FARGATE"
+          ]
+         }
+        },
+        "schema_version": 1
+       },
+       {
+        "address": "aws_eip.nat",
+        "mode": "managed",
+        "type": "aws_eip",
+        "name": "nat",
+        "provider_config_key": "aws",
+        "schema_version": 0
+       },
+       {
+        "address": "aws_lb.web",
+        "mode": "managed",
+        "type": "aws_lb",
+        "name": "web",
+        "provider_config_key": "aws",
+        "expressions": {
+         "name": {
+          "constant_value": "web"
+         },
+         "subnets": {
+          "references": [
+           "aws_subnet.a"
+          ]
+         }
+        },
+        "schema_version": 0
+       },
+       {
+        "address": "aws_nat_gateway.main",
+        "mode": "managed",
+        "type": "aws_nat_gateway",
+        "name": "main",
+        "provider_config_key": "aws",
+        "expressions": {
+         "allocation_id": {
+          "references": [
+           "aws_eip.nat.id",
+           "aws_eip.nat"
+          ]
+         },
+         "subnet_id": {
+          "references": [
+           "aws_subnet.a[\"eu.a\"].id",
+           "aws_subnet.a[\"eu.a\"]",
+           "aws_subnet.a"
+          ]
+         }
+        },
+        "schema_version": 0
+       },
+       {
+        "address": "aws_subnet.a",
+        "mode": "managed",
+        "type": "aws_subnet",
+        "name": "a",
+        "provider_config_key": "aws",
+        "expressions": {
+         "cidr_block": {
+          "references": [
+           "each.value"
+          ]
+         },
+         "vpc_id": {
+          "references": [
+           "aws_vpc.main.id",
+           "aws_vpc.main"
+          ]
+         }
+        },
+        "schema_version": 1,
+        "for_each_expression": {
+         "constant_value": {
+          "eu.a": "10.0.1.0/24",
+          "eu.b": "10.0.2.0/24"
+         }
+        }
+       },
+       {
+        "address": "aws_vpc.main",
+        "mode": "managed",
+        "type": "aws_vpc",
+        "name": "main",
+        "provider_config_key": "aws",
+        "expressions": {
+         "cidr_block": {
+          "constant_value": "10.0.0.0/16"
+         }
+        },
+        "schema_version": 1
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}

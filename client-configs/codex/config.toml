@@ -1,0 +1,5 @@
+[mcp_servers.platform-agent]
+command = "/path/to/Forge/.venv/bin/platform-agent"
+args = ["serve"]
+# The default of 60 seconds is too short for a Terraform plan or an image build.
+tool_timeout_sec = 900

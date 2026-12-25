@@ -1,0 +1,5 @@
+# Everything is left out, except what the image needs. A new secret file cannot slip in.
+*
+!requirements.lock
+!src/app
+**/__pycache__

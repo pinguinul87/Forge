@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local configuration, memory and secrets: these belong in ~/.platform-engineering-agent
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+logs/
+artifacts/
+*.pem
+*.key
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+.DS_Store
+
+# Runbooks about the user's own systems. See runbooks/custom/README.md
+/runbooks/custom/*
+!/runbooks/custom/README.md

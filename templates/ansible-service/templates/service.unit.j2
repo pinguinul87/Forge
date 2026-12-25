@@ -1,0 +1,19 @@
+[Unit]
+Description={{ service_name }}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User={{ service_name }}
+Environment=PORT={{ service_port }}
+ExecStart=/usr/local/bin/{{ service_name }}
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+StateDirectory={{ service_name }}
+
+[Install]
+WantedBy=multi-user.target
