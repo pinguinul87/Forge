@@ -9,6 +9,7 @@ from mcp import Client
 from mcp.types import Implementation
 
 from platform_agent.config import Config, save_config
+from platform_agent.security.approvals import Approvals
 from platform_agent.server import build_server
 
 
@@ -50,18 +51,34 @@ def git() -> Callable[..., None]:
 
 
 class Agent:
-    """Calls tools the way an AI client does, and unwraps the structured result."""
+    """Calls tools the way an AI client does, and unwraps the structured result.
+
+    Like a client, it remembers the operation it started, and passes its ID to the tools that need one.
+    """
 
     def __init__(self, client: Client) -> None:
         self.client = client
+        self.operation: str | None = None
+        self._takes_operation: set[str] = set()
+
+    async def _call(self, tool: str, arguments: dict[str, Any]) -> Any:
+        if not self._takes_operation:
+            tools = (await self.client.list_tools()).tools
+            self._takes_operation = {t.name for t in tools if "operation_id" in t.input_schema["properties"]}
+        if tool in self._takes_operation and self.operation:
+            arguments = {"operation_id": self.operation, **arguments}
+        result = await self.client.call_tool(tool, arguments)
+        if tool == "agent_start_operation" and not result.is_error:
+            self.operation = result.structured_content["operation_id"]
+        return result
 
     async def __call__(self, tool: str, **arguments: Any) -> Any:
-        result = await self.client.call_tool(tool, arguments)
+        result = await self._call(tool, arguments)
         assert not result.is_error, result.content[0].text
         return result.structured_content
 
     async def error(self, tool: str, **arguments: Any) -> str:
-        result = await self.client.call_tool(tool, arguments)
+        result = await self._call(tool, arguments)
         assert result.is_error, f"{tool} was expected to fail"
         return str(result.content[0].text)
 
@@ -90,6 +107,18 @@ def real_tools(config: Config, scanner_database: Path) -> Path:
     (config.tools_dir / "bin").symlink_to(TOOLS)
     (config.cache_dir / "trivy").symlink_to(scanner_database)
     return TOOLS
+
+
+@pytest.fixture
+def approve(config: Config) -> Callable[[], None]:
+    """Decide like a user in a terminal: approve the only request that waits."""
+
+    def decide() -> None:
+        approvals = Approvals(config.db_path)
+        (request,) = approvals.pending()
+        approvals.decide(request.approval_id, "approved", "alex")
+
+    return decide
 
 
 @pytest.fixture

@@ -164,7 +164,7 @@ async def test_newly_approved_workspace_works_without_a_restart(agent, config: C
 
 async def test_recording_needs_an_open_operation(agent, workspace: Path) -> None:
     event = {"type": "note", "summary": "x", "status": "ok", "reported_by": "agent"}
-    assert "agent_start_operation" in await agent.error("agent_record_event", **event)
+    assert "operation_id" in await agent.error("agent_record_event", **event)
     started = await agent("agent_start_operation", workspace=str(workspace), request="x", domains=["other"])
     await agent("agent_finish_operation", status="completed", summary="done")
     message = await agent.error("agent_record_event", operation_id=started["operation_id"], **event)

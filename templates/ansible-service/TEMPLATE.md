@@ -16,4 +16,4 @@ description: Ansible playbook that installs a service under systemd with its own
 
 Copy `playbook.yml` and `templates/`, and set the variables in the inventory. The playbook fails at the start if one is missing.
 
-Check it with `ansible_validate`. Its check mode reports the health check as skipped, because nothing is started.
+Check it with `ansible_validate`. Its check mode needs the user's approval, and reports the health check as skipped, because nothing is started.

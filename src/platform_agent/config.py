@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 DEFAULT_DATA_DIR = Path("~/.platform-engineering-agent")
 
+_CONTROLS_PROGRAMS = re.compile(r"PATH$|LD_|DYLD_|TF_CLI_ARGS|TF_LOG|TF_DATA_DIR|TF_REATTACH_PROVIDERS")
+
 
 class ConfigError(Exception):
     """The configuration file cannot be used."""
@@ -68,6 +70,8 @@ class Config(BaseModel):
     sources: dict[str, Source] = {}
     memory_retention_days: int | None = Field(default=None, ge=1)
     """Operations unused for longer are deleted when the server starts. Without it, history is kept."""
+    terraform_env: list[str] = []
+    """Variables that terraform_plan may see besides the usual credentials. Code in the project can read them."""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @field_validator("log_level", mode="before")
@@ -82,6 +86,16 @@ class Config(BaseModel):
         for name in value:
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name):
                 raise ValueError(f"{name!r} is not a valid source name: use a-z, 0-9 and dashes")
+        return value
+
+    @field_validator("terraform_env")
+    @classmethod
+    def _plain_variables(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"{name!r} is not the name of one variable. Patterns are not supported")
+            if _CONTROLS_PROGRAMS.match(name):
+                raise ValueError(f"{name} changes which code runs, so it cannot be passed on")
         return value
 
     def credential_path(self, source: str) -> Path:
@@ -144,6 +158,8 @@ def save_config(config: Config) -> None:
     document["workspaces"] = [str(workspace) for workspace in config.workspaces]
     if config.memory_retention_days is not None:
         document["memory_retention_days"] = config.memory_retention_days
+    if config.terraform_env:
+        document["terraform_env"] = config.terraform_env
     if config.sources:
         document["sources"] = {
             name: source.model_dump(mode="json", exclude_defaults=True) for name, source in config.sources.items()

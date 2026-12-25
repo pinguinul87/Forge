@@ -10,6 +10,8 @@ from platform_agent.memory.ledger import Ledger
 from platform_agent.security import approvals as module
 from platform_agent.security.approvals import Approval, ApprovalError, Approvals
 
+pytestmark = pytest.mark.security
+
 REQUEST = {
     "action": "Restart the web deployment",
     "environment": "staging",

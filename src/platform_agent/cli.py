@@ -107,6 +107,14 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("names", nargs="*", metavar="NAME", help=f"any of: {', '.join(available())}. Default: all")
     install.set_defaults(run=_tools_install)
 
+    variables = commands.add_parser("terraform-env", help="choose extra variables that Terraform plans may see")
+    actions = variables.add_subparsers(required=True, metavar="action")
+    actions.add_parser("list").set_defaults(run=_terraform_env_list)
+    for name, handler in (("add", _terraform_env_add), ("remove", _terraform_env_remove)):
+        action = actions.add_parser(name)
+        action.add_argument("name", help="the exact name, such as CLOUDFLARE_API_TOKEN")
+        action.set_defaults(run=handler)
+
     source = commands.add_parser("source", help="connect Prometheus and Splunk, for reading only")
     actions = source.add_subparsers(required=True, metavar="action")
     actions.add_parser("list").set_defaults(run=_source_list)
@@ -278,6 +286,10 @@ def _approve_request(arguments: argparse.Namespace) -> int:
         print("Not approved. Nothing was changed.")
         return 1
     decided = approvals.decide(approval.approval_id, "approved", getpass.getuser())
+    if decided.run_by == "server":
+        print(f"\nApproved until {decided.valid_until}. Tell the agent to continue: its server runs this.")
+        print("If the files changed after this request, the agent has to ask again.")
+        return 0
     print(f"\nApproved until {decided.valid_until}. Now run this yourself:\n\n  {visible(decided.command)}\n")
     print("Check first which account, project or cluster this terminal uses: it may differ from what the agent saw.")
     print("Then tell the agent what happened, so that it can verify and record the result.")
@@ -300,12 +312,13 @@ def _review(approval_id: str) -> tuple[Approvals, Approval]:
     if approval.status != "pending":
         raise ApprovalError(f"{approval_id} is already {approval.status}.")
     print(f"Request {approval.approval_id}, risk {approval.risk}")
+    author = ", according to the agent" if approval.run_by == "human" else ""
     for label, text in (
         ("Environment", approval.environment),
         ("Action", approval.action),
         ("Command", approval.command),
-        ("Impact, according to the agent", approval.impact),
-        ("Rollback, according to the agent", approval.rollback),
+        (f"Impact{author}", approval.impact),
+        (f"Rollback{author}", approval.rollback),
     ):
         print(f"\n{label}:\n  {visible(text)}")
     if approval.plan_id is not None:
@@ -342,6 +355,32 @@ def _tools_install(arguments: argparse.Namespace) -> int:
             failed = True
     print(f"Tools are in {root / 'bin'}. Your own installations, if any, take priority.")
     return int(failed)
+
+
+def _terraform_env_list(_: argparse.Namespace) -> None:
+    print("\n".join(load_config().terraform_env) or "None. Plans see the variables of AWS, GCP, Azure and Terraform.")
+
+
+def _terraform_env_add(arguments: argparse.Namespace) -> None:
+    if reason := _nobody_there():
+        raise ConfigError(f"Only a person can allow a variable, in their own terminal ({reason}).")
+    config = load_config()
+    if arguments.name not in config.terraform_env:
+        values = {**config.model_dump(), "terraform_env": [*config.terraform_env, arguments.name]}
+        try:
+            save_config(Config(**values))
+        except ValidationError as error:
+            raise ConfigError("; ".join(item["msg"] for item in error.errors())) from error
+    print(f"Terraform plans can see {arguments.name}, and so can the code of every project you plan.")
+
+
+def _terraform_env_remove(arguments: argparse.Namespace) -> None:
+    config = load_config()
+    if arguments.name not in config.terraform_env:
+        raise ConfigError(f"{visible(arguments.name)} is not in the list.")
+    remaining = [name for name in config.terraform_env if name != arguments.name]
+    save_config(config.model_copy(update={"terraform_env": remaining}))
+    print(f"Removed: {arguments.name}")
 
 
 def _source_list(_: argparse.Namespace) -> None:

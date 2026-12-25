@@ -1,0 +1,13 @@
+# Used only by .github/workflows/security.yml. The security_scan tool ignores such files on purpose, because a
+# scanned repository should not decide what is reported about it.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Invented values in tests. Listed one by one, so that a real secret in a test is still found."
+regexTarget = "secret"
+regexes = [
+  '''^abcd1234efgh5678$''',
+  '''^RGVzY3JpYmU6L3Ay==$''',
+  '''^wJalrXUtnFEMI/K7MDENG\+bPxRfiCY$''',
+]

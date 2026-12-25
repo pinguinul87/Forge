@@ -1,6 +1,7 @@
 """Ansible: syntax, lint, and check mode against an explicitly limited set of hosts."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from platform_agent.security.workspace import resolve_inside
@@ -28,6 +29,8 @@ _ENV = {
     "ANSIBLE_LOG_PATH": "",
     "PYTHONWARNINGS": "ignore",
 }
+# Inventory scripts and plugins run code and call cloud providers, which checking the syntax does not need.
+_STATIC = {"ANSIBLE_INVENTORY_ENABLED": "ini,yaml,toml", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "False"}
 
 
 def validate(
@@ -38,7 +41,9 @@ def validate(
     inventory: str | None,
     check_limit: str | None,
     show_diff: bool,
+    permit: Callable[[], str | None],
 ) -> Report:
+    """Check a playbook. permit returns None when the user approved contacting the hosts, else what is missing."""
     book = resolve_inside(directory, playbook)
     hosts = resolve_inside(directory, inventory) if inventory else None
     if check_limit is not None:
@@ -47,7 +52,7 @@ def validate(
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = {**_ENV, "ANSIBLE_HOME": str(home)}
 
-    def ansible(*args: str, timeout: float = 120) -> Run:
+    def ansible(*args: str, timeout: float = 120, connect: bool = False) -> Run:
         source = ["-i", str(hosts)] if hosts else []
         return runner.run(
             "ansible-playbook",
@@ -55,9 +60,9 @@ def validate(
             *args,
             str(book),
             cwd=directory,
-            env=env,
+            env=env if connect else {**env, **_STATIC},
             timeout=timeout,
-            pass_env=("ANSIBLE_", "SSH_AUTH_SOCK", "AWS_"),
+            pass_env=("ANSIBLE_", "SSH_AUTH_SOCK", "AWS_") if connect else ("ANSIBLE_",),
         )
 
     checks: list[Check] = []
@@ -100,12 +105,14 @@ def validate(
             findings += issues
             checks.append(result_check("ansible-lint", issues))
 
-    if check_limit is not None and syntax.ok:
+    if check_limit is not None and syntax.ok and (missing := permit()):
+        checks.append(Check(name="check mode", status="skipped", detail=missing))
+    elif check_limit is not None and syntax.ok:
         limit = f"--limit={check_limit}"
-        listed = ansible("--list-hosts", limit)
+        listed = ansible("--list-hosts", limit, connect=True)
         names = [line.strip() for line in listed.stdout.splitlines() if re.fullmatch(r"\s{6}\S+", line)]
         notes.append(f"Check mode hosts: {', '.join(names) or 'none matched'}")
-        run = ansible("--check", *(["--diff"] if show_diff else []), limit, timeout=540)
+        run = ansible("--check", *(["--diff"] if show_diff else []), limit, timeout=540, connect=True)
         recap = run.stdout.partition("PLAY RECAP")[2]
         if run.ok and recap:
             changed = [

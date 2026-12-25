@@ -102,8 +102,8 @@ async def test_nothing_runs_for_a_finished_operation(agent, kubectl: Path, opera
 
 async def test_tools_need_an_open_operation(agent, workspace: Path) -> None:
     for tool in ("terraform_validate", "security_scan", "docker_validate"):
-        assert "agent_start_operation" in await agent.error(tool, directory=str(workspace))
-    assert "agent_start_operation" in await agent.error("kubernetes_inspect", action="contexts")
+        assert "operation_id" in await agent.error(tool, directory=str(workspace))
+    assert "operation_id" in await agent.error("kubernetes_inspect", action="contexts")
 
 
 @pytest.mark.usefixtures("operation")

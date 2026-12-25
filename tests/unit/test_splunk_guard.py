@@ -5,6 +5,8 @@ import pytest
 from platform_agent.tools.report import ToolError
 from platform_agent.tools.splunk import read_only
 
+pytestmark = pytest.mark.security
+
 
 @pytest.mark.parametrize(
     "spl",

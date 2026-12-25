@@ -23,6 +23,11 @@ before changing anything and agent_finish_operation at the end. Never invent inf
 explicit human approval before any action with external or destructive effects."""
 
 
+ConsultedFor = Annotated[
+    str | None, Field(description="The open operation, so that its history shows what was consulted")
+]
+
+
 class Guidance(BaseModel):
     version: str
     guidance: str
@@ -55,6 +60,7 @@ class StartedOperation(BaseModel):
     operation_id: str
     file_tracking: bool
     unfinished_operations: list[OperationSummary]
+    next_step: str
 
 
 class Recorded(BaseModel):
@@ -70,7 +76,7 @@ def build_server(config: Config, knowledge: Knowledge | None = None) -> MCPServe
     server = MCPServer("platform-agent", instructions=INSTRUCTIONS, version=__version__, log_level="WARNING")
     session = Session(server, config)
     library = knowledge or Knowledge()
-    ledger, active, tool = session.ledger, session.active, session.tool
+    ledger, tool = session.ledger, session.tool
 
     @tool(read_only=True)
     def agent_get_guidance() -> Guidance:
@@ -88,13 +94,16 @@ def build_server(config: Config, knowledge: Knowledge | None = None) -> MCPServe
         return SkillList(skills=[SkillInfo(name=s.name, description=s.description) for s in library.skills()])
 
     @tool(read_only=True, consulted=lambda document: document.path)
-    def agent_get_skill(name: Annotated[str, Field(description="For example: terraform")]) -> Document:
+    def agent_get_skill(
+        name: Annotated[str, Field(description="For example: terraform")], operation_id: ConsultedFor = None
+    ) -> Document:
         """Load a skill: how to do one kind of work well. Also lists its supporting documents."""
         return library.skill(name)
 
     @tool(read_only=True, consulted=lambda document: document.path)
     def agent_get_document(
         path: Annotated[str, Field(description="A path returned by agent_search_knowledge or a skill")],
+        operation_id: ConsultedFor = None,
     ) -> Document:
         """Read a runbook, reference, supporting document or template in full. A template includes its files."""
         return library.document(path)
@@ -102,6 +111,7 @@ def build_server(config: Config, knowledge: Knowledge | None = None) -> MCPServe
     @tool(read_only=True, consulted=lambda r: "Found: " + (", ".join(m.path for m in r.matches) or "nothing"))
     def agent_search_knowledge(
         query: Annotated[str, Field(description="Specific English technical keywords, such as an error message")],
+        operation_id: ConsultedFor = None,
     ) -> KnowledgeResult:
         """Search skills, runbooks, references and templates. Reports words that no document covers.
 
@@ -131,19 +141,21 @@ def build_server(config: Config, knowledge: Knowledge | None = None) -> MCPServe
         request: Annotated[str, Field(description="What the user asked for, without any secrets")],
         domains: Annotated[list[Domain], Field(min_length=1)],
     ) -> StartedOperation:
-        """Start a recorded operation for a task. Later calls, and files that change, are linked to it."""
+        """Start a recorded operation for a task. Its ID links later calls to it. Files that change are detected."""
         path = resolve_workspace(workspace, session.approved_workspaces())
         unfinished = ledger.recent(workspace=str(path), status="in_progress", limit=5)
         operation = ledger.start(path, request, domains, _client_name(ctx))
-        session.current = operation.operation_id
         return StartedOperation(
             operation_id=operation.operation_id,
             file_tracking=ledger.is_tracking_files(operation.operation_id),
             unfinished_operations=unfinished,
+            next_step=f"Pass operation_id {operation.operation_id} to every call for this task, including those that "
+            "read skills, runbooks and other documents. Calls without it are missing from the history.",
         )
 
     @tool(read_only=False)
     def agent_record_event(
+        operation_id: OperationId,
         type: Literal["plan", "question", "command", "validation", "change", "rollback", "note"],
         summary: Annotated[str, Field(description="What happened and the result, without any secrets")],
         status: Literal["ok", "error", "skipped"],
@@ -156,12 +168,10 @@ def build_server(config: Config, knowledge: Knowledge | None = None) -> MCPServe
         resources: Annotated[
             list[str] | None, Field(description="Affected resources, contexts, images or files")
         ] = None,
-        operation_id: OperationId = None,
     ) -> Recorded:
         """Record something this server cannot see: a command run elsewhere, a check, a plan or its result."""
-        target = active(operation_id)
         ledger.record_event(
-            target,
+            operation_id,
             type=type,
             status=status,
             origin="reported by human" if reported_by == "human" else "reported by agent",
@@ -171,36 +181,32 @@ def build_server(config: Config, knowledge: Knowledge | None = None) -> MCPServe
             exit_code=exit_code,
             resources=resources or [],
         )
-        return Recorded(operation_id=target)
+        return Recorded(operation_id=operation_id)
 
     @tool(read_only=False)
     def agent_record_decision(
+        operation_id: OperationId,
         decision: str,
         rationale: Annotated[str, Field(description="Why, including alternatives that were rejected")],
         decided_by: Literal["human", "agent"],
         question: Annotated[str | None, Field(description="The question that was put to the user")] = None,
-        operation_id: OperationId = None,
     ) -> Recorded:
         """Record a technical decision, or the user's answer to a question. This does not grant approval."""
-        target = active(operation_id)
-        ledger.record_decision(target, decision, rationale, decided_by, question)
-        return Recorded(operation_id=target)
+        ledger.record_decision(operation_id, decision, rationale, decided_by, question)
+        return Recorded(operation_id=operation_id)
 
     @tool(read_only=False)
     def agent_finish_operation(
+        operation_id: OperationId,
         status: FinalStatus,
         summary: Annotated[str, Field(description="The result, stating what was and was not verified")],
         follow_up: str | None = None,
-        operation_id: OperationId = None,
     ) -> FinishedOperation:
         """Finish an operation and detect which workspace files were created, modified or deleted.
 
         The user does not see this record. Write the full result in your answer after this call.
         """
-        target = active(operation_id)
-        operation = ledger.finish(target, status, summary, follow_up)
-        if target == session.current:
-            session.current = None
+        operation = ledger.finish(operation_id, status, summary, follow_up)
         step = (
             "Your next message is the report itself, and the last thing the user reads. They have not seen this "
             "record. Put in it every finding with its place and evidence, what was not verified, and what they should "

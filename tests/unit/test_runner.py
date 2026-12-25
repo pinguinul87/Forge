@@ -9,6 +9,8 @@ import pytest
 
 from platform_agent.tools.runner import Runner, ToolMissing
 
+pytestmark = pytest.mark.security
+
 
 @pytest.fixture
 def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Runner:
@@ -31,6 +33,11 @@ def test_arguments_are_never_interpreted_by_a_shell(runner: Runner, tmp_path: Pa
 def test_exit_code_and_streams_are_kept_apart(runner: Runner) -> None:
     result = run(runner, "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)")
     assert (result.exit_code, result.stdout, result.stderr) == (3, "out\n", "err\n")
+
+
+def test_everything_can_never_be_passed_on(runner: Runner) -> None:
+    with pytest.raises(ValueError, match="every variable"):
+        run(runner, "", pass_env=("AWS_", ""))
 
 
 def test_only_declared_environment_reaches_the_tool(runner: Runner, monkeypatch: pytest.MonkeyPatch) -> None:

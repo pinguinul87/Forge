@@ -15,6 +15,7 @@ from platform_agent.config import Config, load_config
 from platform_agent.knowledge import KNOWLEDGE_ROOT, Knowledge
 from platform_agent.memory.db import connect
 from platform_agent.memory.ledger import Ledger
+from platform_agent.security.approvals import Approvals
 from platform_agent.tools.runner import Runner
 
 
@@ -223,3 +224,36 @@ def test_doctor_names_a_custom_runbook_that_is_not_used(
     monkeypatch.setattr(Runner, "find", lambda self, name: None)
     assert main(["doctor"]) == 0
     assert re.search(r"warning +Knowledge base: .*queue-backlog\.md: unfinished", capsys.readouterr().out)
+
+
+def test_terraform_variables_are_allowed_only_by_a_person(
+    config: Config, custom: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add = ["terraform-env", "add", "CLOUDFLARE_API_TOKEN"]
+    monkeypatch.setenv("CODEX_CI", "1")
+    assert main(add) == 1
+    monkeypatch.delenv("CODEX_CI")
+    assert main(["terraform-env", "add", "CLOUDFLARE_*"]) == 1
+    assert load_config().terraform_env == []
+    assert main(add) == 0
+    assert main(add) == 0, "adding it twice is harmless"
+    assert load_config().terraform_env == ["CLOUDFLARE_API_TOKEN"]
+    capsys.readouterr()
+    main(["terraform-env", "list"])
+    assert capsys.readouterr().out == "CLOUDFLARE_API_TOKEN\n"
+    assert main(["terraform-env", "remove", "CLOUDFLARE_API_TOKEN"]) == 0
+    assert main(["terraform-env", "remove", "CLOUDFLARE_API_TOKEN"]) == 1
+
+
+def test_approval_screen_says_who_runs_it(
+    config: Config, custom: Path, workspace: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operation = Ledger(config.db_path).start(workspace, "x", ["docker"], None).operation_id
+    texts = {"action": "Build", "environment": "desktop", "command": "docker build .", "impact": "i", "rollback": "r"}
+    request = Approvals(config.db_path).permission(operation, scope="s", **texts)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "desktop")
+    assert main(["approve", request.approval_id]) == 0
+    printed = capsys.readouterr().out
+    assert "its server runs this" in printed
+    assert "according to the agent" not in printed
+    assert "run this yourself" not in printed

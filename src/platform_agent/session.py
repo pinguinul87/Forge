@@ -30,9 +30,8 @@ Domain = Literal[
     "terraform", "ansible", "kubernetes", "docker", "cloud", "security",
     "cicd-gitops", "sre", "observability", "automation", "other",
 ]  # fmt: skip
-OperationId = Annotated[
-    str | None, Field(description="Defaults to the operation most recently started in this session.")
-]
+# Always explicit. One client can work on several operations at once, so "the current one" would mix them up.
+OperationId = Annotated[str, Field(description="From agent_start_operation, for the task that this call belongs to")]
 
 P = ParamSpec("P")
 R = TypeVar("R", bound=BaseModel)
@@ -53,22 +52,28 @@ class Session:
                 self.ledger.forget_unused(config.memory_retention_days)
         self.approvals = Approvals(config.db_path)
         self.runner = Runner(config.tools_dir / "bin")
-        self.current: str | None = None
         self._server = server
         self._log = _open_log(config)
 
     def approved_workspaces(self) -> list[Path]:
         # Read each time, so a workspace the user approves works without restarting the client.
-        return load_config(self.config.data_dir).workspaces
+        return self.settings().workspaces
+
+    def settings(self) -> Config:
+        return load_config(self.config.data_dir)
 
     def source(self, name: str, type: str) -> Endpoint:
         """A configured telemetry source, also read each time."""
-        return find_source(load_config(self.config.data_dir), name, type)
+        return find_source(self.settings(), name, type)
 
-    def active(self, operation_id: str | None) -> str:
-        if found := operation_id or self.current:
-            return found
-        raise LedgerError("No operation is open. Call agent_start_operation first.")
+    def require_inside(self, operation_id: str, path: Path) -> None:
+        """Work on a project belongs in an operation of that project."""
+        workspace = self.ledger.open_workspace(operation_id)
+        if not path.is_relative_to(workspace):
+            raise WorkspaceError(
+                f"Operation {operation_id} belongs to {workspace}, which does not contain {path}. "
+                "Use the operation of that project, or start one."
+            )
 
     def tool(
         self,
@@ -81,7 +86,7 @@ class Session:
         """Register a tool with logging, safe errors and automatic history.
 
         consulted describes the result of a tool whose use should appear in the operation's events.
-        Failures always appear there.
+        Failures always appear there. Without an operation_id a call is only in the log.
         """
 
         def decorate(function: Callable[P, R]) -> Callable[P, R]:
@@ -90,7 +95,7 @@ class Session:
             @functools.wraps(function)
             def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
                 started = time.monotonic()
-                operation_id = str(kwargs.get("operation_id") or self.current or "")
+                operation_id = str(kwargs.get("operation_id") or "")
                 status, output = "error", "Unexpected error"
                 try:
                     result = function(*args, **kwargs)
@@ -102,7 +107,7 @@ class Session:
                 finally:
                     duration = round((time.monotonic() - started) * 1000)
                     entry = {"tool": name, "status": status, "duration_ms": duration}
-                    entry["operation_id"] = operation_id or self.current or None
+                    entry["operation_id"] = operation_id or None
                     self._log.info("", extra={"entry": entry})
                     if operation_id and (consulted or status == "error"):
                         self._observe(operation_id, name, domain, status, output, duration)

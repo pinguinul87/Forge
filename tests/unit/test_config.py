@@ -33,6 +33,22 @@ def test_retention_is_kept_when_something_else_is_saved(data_dir: Path) -> None:
     assert load_config().memory_retention_days == 90
 
 
+def test_allowed_variables_are_kept_when_something_else_is_saved(data_dir: Path) -> None:
+    save_config(Config(data_dir=data_dir, terraform_env=["CLOUDFLARE_API_TOKEN"]))
+    save_config(load_config())
+    assert load_config().terraform_env == ["CLOUDFLARE_API_TOKEN"]
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "name",
+    ["", "*", "AWS_*", "A B", "A=1", "PATH", "LD_PRELOAD", "DYLD_X", "TF_CLI_ARGS_plan", "TF_LOG"],
+)
+def test_variable_that_is_a_pattern_or_changes_what_runs_is_refused(data_dir: Path, name: str) -> None:
+    with pytest.raises(ValueError, match="terraform_env"):
+        Config(data_dir=data_dir, terraform_env=[name])
+
+
 def test_environment_overrides_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PLATFORM_AGENT_LOG_LEVEL", "debug")
     assert load_config().log_level == "DEBUG"

@@ -107,7 +107,16 @@ _VERSION_3 = """
 ALTER TABLE operations ADD COLUMN end_commit TEXT;
 """
 
-_MIGRATIONS = (_VERSION_1, _VERSION_2, _VERSION_3)
+_VERSION_4 = """
+ALTER TABLE approvals ADD COLUMN scope TEXT;    -- fingerprint of what the server itself may run
+DROP TRIGGER approval_requests_are_fixed;
+CREATE TRIGGER approval_requests_are_fixed BEFORE UPDATE OF
+    approval_id, operation_id, requested_at, expires_at, action, environment, command, impact, rollback, risk,
+    plan_id, scope ON approvals
+BEGIN SELECT RAISE(ABORT, 'an approval request cannot be changed'); END;
+"""
+
+_MIGRATIONS = (_VERSION_1, _VERSION_2, _VERSION_3, _VERSION_4)
 SCHEMA_VERSION = len(_MIGRATIONS)
 
 

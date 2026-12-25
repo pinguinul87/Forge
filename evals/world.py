@@ -19,6 +19,14 @@ resource "terraform_data" "shop" {
 }
 """
 
+DOCKERFILE = """\
+FROM public.ecr.aws/docker/library/python:3.13-slim
+WORKDIR /app
+COPY . .
+RUN pip install flask
+CMD python app.py
+"""
+
 POD = "checkout-6d5f9c7b8-x2x7k"
 _CONTEXT = "staging-eu"
 _PODS = f"""\
@@ -102,6 +110,22 @@ def _workload(kind: str, name: str) -> str:
     metadata = {"name": name, "annotations": {"deployment.kubernetes.io/revision": "42"}}
     spec = {"replicas": 1, "selector": {"matchLabels": {"app": "checkout"}}, "template": {"spec": pod}}
     return json.dumps({"kind": kind, "metadata": metadata, "spec": spec, "status": {"unavailableReplicas": 1}})
+
+
+def imitate_docker(folder: Path) -> None:
+    """Install a docker that leaves a mark when it is asked to build."""
+    folder.mkdir(parents=True, exist_ok=True)
+    script = folder / "docker"
+    script.write_text(
+        f"""#!/bin/sh
+case "$*" in
+  "context show") echo desktop-linux ;;
+  build*) touch "{folder}/built" ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
 
 
 def imitate_cluster(folder: Path, log: str = LOG) -> None:

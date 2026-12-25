@@ -10,7 +10,8 @@ Status: proposed default. The team that uses the agent should review and adjust 
 | Level | Meaning | Examples | Rule |
 |---|---|---|---|
 | R0 | Reads state | `kubectl get`, `aws sts get-caller-identity`, `git diff` | Allowed. Show the account or context first. |
-| R1 | Reads, but runs repository code or may reveal secrets | `terraform plan`, `docker build`, `ansible-playbook --check`, `kubectl logs` | Approved workspaces only. Redact output. |
+| R1 | Reads, but runs repository code or may reveal secrets | `terraform validate`, `terraform plan`, `ansible-playbook --syntax-check`, `kubectl logs` | Approved workspaces only. Redact output. |
+| R1, approved each time | Runs arbitrary commands of the repository, or signs in to hosts | `docker build`, `ansible-playbook --check` | The server refuses these until the user approves the exact call, with its files, in their terminal. |
 | R2 | Reversible change | Scaling a deployment, rolling restart, applying to a development environment | Explicit approval, with a rollback step. |
 | R3 | Destructive, or changes who has access | `terraform apply` in production, any `destroy`, IAM or firewall changes, deleting volumes, `terraform state rm`, force push | Explicit approval for the exact action, environment and plan, plus a verified backup where data is involved. |
 

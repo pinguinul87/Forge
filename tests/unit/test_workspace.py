@@ -6,6 +6,8 @@ import pytest
 
 from platform_agent.security.workspace import WorkspaceError, check_approvable, resolve_workspace
 
+pytestmark = pytest.mark.security
+
 
 def test_approved_root_and_its_subdirectories_are_accepted(tmp_path: Path) -> None:
     project = tmp_path / "shop"

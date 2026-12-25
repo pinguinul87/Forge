@@ -9,7 +9,7 @@ An AI platform engineering agent: a local [MCP](https://modelcontextprotocol.io)
 
 The model comes from your AI client. This project needs no Anthropic or OpenAI API key and sends no telemetry.
 
-> **Status: version 0.4.** Everything below works, within the limits stated under [What has been tested](#what-has-been-tested).
+> **Status: version 0.5.** Everything below works, within the limits stated under [What has been tested](#what-has-been-tested).
 
 ## Install
 
@@ -34,9 +34,9 @@ Restart your AI client, open your project and ask:
 | `terraform_validate` | Format, validate and lint, without cloud credentials | Terraform or OpenTofu, TFLint |
 | `terraform_plan` | Plan and summarise: what is created, replaced or destroyed, and the risk. Shows attribute names, never values. | Terraform or OpenTofu |
 | `cost_estimate` | Monthly cost of a plan on AWS, before and after, and what the total leaves out | AWS public price lists, without an account |
-| `ansible_validate` | Syntax and lint. Optionally check mode on hosts you name. | ansible-core, ansible-lint |
+| `ansible_validate` | Syntax and lint. Check mode on hosts you name, after your approval. | ansible-core, ansible-lint |
 | `kubernetes_inspect` | Read objects, logs and events from a named context. Refuses Secrets. | kubectl |
-| `docker_validate` | Lint a Dockerfile. Optionally build, inspect and scan the image. | Docker, Hadolint, Trivy |
+| `docker_validate` | Lint a Dockerfile. Build, inspect and scan the image, after your approval. | Docker, Hadolint, Trivy |
 | `security_scan` | Leaked secrets, vulnerable packages, misconfiguration, shell scripts | Gitleaks, Trivy, Hadolint, ShellCheck |
 | `kubernetes_reliability` | Single points of failure in manifests or a live namespace, and pods that are failing now | kubectl for clusters |
 | `aws_identity`, `aws_inspect` | Which account a profile uses. Read configuration, CloudTrail, metrics and logs. | AWS CLI v2 |
@@ -45,6 +45,18 @@ Restart your AI client, open your project and ask:
 | `prometheus_query`, `prometheus_inspect` | PromQL over at most 31 days. Targets, alerts, rules and metric names. | Prometheus HTTP API |
 | `error_budget` | How much of an SLO's error budget is used, and how fast it burns | Prometheus HTTP API |
 | `splunk_search` | SPL over at most 7 days, with commands that only read | Splunk REST API |
+
+### What runs code
+
+None of the tools applies a change. That does not make all of them harmless, because checking a project can mean running it:
+
+| | Tools | What can run |
+|---|---|---|
+| Only read | `kubernetes_inspect`, `kubernetes_reliability`, `security_scan`, `docker_validate` without `build`, the AWS, GCP, Azure, Prometheus and Splunk tools | Your own CLIs and scanners, not the project. `kubectl` can start the sign-in program named in your kubeconfig. |
+| Run code of the project, once you approved the **directory** | `terraform_validate`, `terraform_plan`, `cost_estimate` for a plan, `ansible_validate` without `check_limit` | Terraform providers and modules, which are downloaded. A plan also runs `external` data sources **with your cloud credentials**, and can lock the state. Ansible can load plugins named in the project's `ansible.cfg`, but no inventory scripts. |
+| Run code of the project, once you approved the **exact call** | `docker_validate` with `build`, `ansible_validate` with `check_limit` | Every command of the Dockerfile. Ansible signs in to the hosts and runs its modules there, which should only report. |
+
+So approve a directory only when you trust its code. Files that tools create: `.terraform/`, `.terraform.lock.hcl` and scanner caches.
 
 A tool whose program is missing says so. Your own installations are used first. To install the rest into the agent's data directory, from official releases with pinned checksums:
 
@@ -81,6 +93,14 @@ The agent cannot apply anything, and cannot approve its own requests. When a cha
 
 This shows the environment, the exact command, the impact and the rollback. For Terraform it also verifies the plan file and lists what would be destroyed. You approve by typing the environment name, and then run the command yourself. An approval is valid for one hour and one action.
 
+Image builds and Ansible check mode work differently: the server runs them itself, and **refuses until you approve**, whatever the model says. The text you see then comes from the server, not from the model. The approval counts for that operation, with the same arguments, Docker context and files. If anything in the directory changes, the agent has to ask again. Within the hour, the same call can be repeated.
+
+What approval does not do:
+
+- It does not stop your AI client from running `docker build`, or anything else, in its own shell. The permission prompts of the client do that.
+- It does not check the rest of the world. A base image or an Ansible collection can change between approval and run, and an inventory plugin can return other hosts.
+- For commands that you run yourself, the server cannot see whether you ran exactly what was approved.
+
 ## Supported clients
 
 Any client that can start a local (stdio) MCP server can use the agent. Setup configures three of them:
@@ -106,6 +126,7 @@ The command, and the name that your client shows for the server, is `platform-ag
 | `workspace add PATH`, `remove PATH`, `list` | Control where the agent may work |
 | `client add claude`, `codex` or `copilot` | Connect one client. `--replace` overwrites an entry that points elsewhere. |
 | `client show` | Print the configuration for any other client |
+| `terraform-env add NAME`, `remove NAME`, `list` | Allow Terraform plans to see one more environment variable |
 | `source add NAME`, `login NAME`, `remove NAME`, `list` | Connect Prometheus and Splunk |
 | `approvals`, `approve ID`, `deny ID` | Decide on requests from the agent |
 | `tools install [NAME...]` | Install the programs the agent uses |
@@ -118,7 +139,7 @@ The command, and the name that your client shows for the server, is `platform-ag
 
 Everything is stored in `~/.platform-engineering-agent`, readable only by you:
 
-- `config/config.toml`: approved workspaces, source addresses, retention period and log level.
+- `config/config.toml`: approved workspaces, source addresses, variables for Terraform, retention period and log level.
 - `config/credentials/`: tokens for sources, if you chose to store them. **Plain text**, like the AWS CLI does with its own.
 - `memory/operations.db`: the history, kept until you delete it or set a retention period.
 - `memory/artifacts/`: Terraform plan files. **They contain secrets in plain text**, as all plan files do. They are deleted together with their operation.
@@ -127,14 +148,24 @@ Everything is stored in `~/.platform-engineering-agent`, readable only by you:
 
 To use another location, set `PLATFORM_AGENT_DATA_DIR` before running setup.
 
+### What the history contains
+
+| | Recorded by | Examples |
+|---|---|---|
+| **Observed** | The server, automatically | Calls of its tools that work on a project or a system, with result and duration. Failed calls. Files created, changed or deleted between start and finish, Git branch and commits. Approvals, and who decided. |
+| **Observed, when the client passes the operation** | The server | Which skills, runbooks and other documents were searched and read |
+| **Reported by agent** | The model, if it does so | Commands in the client's own shell, decisions with their reasons, the summary at the end |
+| **Reported by human** | The model, on your behalf | The result of a command that you ran, such as `terraform apply`. The server did not see it. |
+
+Reports can be wrong or missing. Every call names its operation, so tasks that run at the same time keep separate histories, and a tool refuses a directory outside the project of its operation.
+
 ## Security, and its limits
 
 - An operation can only be started in a directory you approved. The home directory, credential directories and symlinks leading outside are refused.
 - Text is checked for secrets before it is stored, and recognised ones are removed. This relies on patterns and **cannot catch every secret**, so do not paste secrets into requests.
-- History separates what the server **observed** (files changed, documents read) from what the **agent or human reported** (such as a command you ran yourself).
-- **Validating runs code from the project.** Terraform providers, Dockerfile instructions and Ansible lookups execute with your permissions, so approve only workspaces you trust. `security_scan` is designed not to run project code. Checkov was left out because a scanned repository can make it do that.
+- [Checking can run code from the project](#what-runs-code), with your permissions. `security_scan` is designed not to run project code. Checkov was left out because a scanned repository can make it do that.
 - The approval command refuses to run without a terminal or inside an AI client's shell. This prevents accidents. It is not a barrier against a malicious program running as you.
-- Programs get a minimal environment. Only `terraform_plan` receives all variables of the server process, because providers need credentials. Codex passes few variables to MCP servers, so list yours under `env_vars` in its configuration, or use profiles.
+- Programs get a minimal environment. `terraform_plan` also gets the variables that start with `AWS_`, `GOOGLE_`, `CLOUDSDK_`, `AZURE_`, `ARM_`, `TF_TOKEN_` or `TF_VAR_`, and a few settings of Terraform. For another provider, allow the exact name with `platform-agent terraform-env add CLOUDFLARE_API_TOKEN`. The code of every project you plan can read these variables. Codex passes few variables to MCP servers, so list yours under `env_vars` in its configuration, or use profiles.
 - `aws_inspect` runs only operations on a list: `describe-*` and `list-*` for selected services, and chosen others. `gcp_inspect` and `azure_inspect` have a shorter list, resource by resource. All three hide environment variable values, user data and known secret fields. Names, addresses and tags are shown to your AI client.
 - `cost_estimate` downloads price lists from AWS and sends nothing about your plan. The amounts are estimates at list prices, not an offer.
 - Whatever a tool returns goes to the model of your AI client. That includes log lines, which can contain personal data. Patterns remove known secrets, not names or addresses.
@@ -188,6 +219,8 @@ The included content is a starting point. Have someone who knows your environmen
 .venv/bin/pytest
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
 ```
+
+`pytest -m security` runs only the tests of security properties: environment, approval, workspace boundaries, redaction and parallel operations. The Security workflow runs them on every push, together with a search for secrets in all commits (Gitleaks), an audit of the Python dependencies (pip-audit) and a scan for vulnerabilities and misconfiguration (Trivy). It repeats every week, because new advisories appear without a change here.
 
 Some tests need more, and are skipped without it:
 

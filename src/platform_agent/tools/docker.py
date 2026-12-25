@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +25,19 @@ _BUILD_TIMEOUT = 540
 
 
 def validate(
-    runner: Runner, cache: Path, directory: Path, dockerfile: str, build: bool, platform: str | None, tag: str
+    runner: Runner,
+    cache: Path,
+    directory: Path,
+    dockerfile: str,
+    build: bool,
+    platform: str | None,
+    tag: str,
+    permit: Callable[[str], str | None],
 ) -> tuple[Report, str | None]:
-    """Return the report and the ID of the image, if one was built."""
+    """Return the report and the ID of the image, if one was built.
+
+    permit gets the Docker context, and returns None when the user approved the build there, else what is missing.
+    """
     file = resolve_inside(directory, dockerfile)
     lint, findings = lint_dockerfiles(runner, directory, [str(file.relative_to(directory.resolve()))])
     checks = [lint]
@@ -38,8 +49,11 @@ def validate(
     if platform and not _PLATFORM.fullmatch(platform):
         raise ToolError(f"{platform!r} is not a platform. Example: linux/amd64")
     docker_env = ("DOCKER_",)
-    context = runner.run("docker", "context", "show", pass_env=docker_env)
-    notes = [f"Docker context: {context.stdout.strip() or 'unknown'}"]
+    context = runner.run("docker", "context", "show", pass_env=docker_env).stdout.strip() or "unknown"
+    notes = [f"Docker context: {context}"]
+    if missing := permit(context):
+        checks.append(Check(name="build", status="skipped", detail=missing))
+        return build_report(checks, findings, notes), None
     run = runner.run(
         "docker",
         "build",

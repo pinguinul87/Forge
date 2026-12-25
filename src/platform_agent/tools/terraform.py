@@ -2,13 +2,16 @@
 
 import hashlib
 import json
+import os
 import re
 import shlex
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from platform_agent import COMMAND
 from platform_agent.security.workspace import resolve_inside
 from platform_agent.tools.report import (
     Check,
@@ -34,10 +37,22 @@ _NEUTRAL = {
     "TF_CLI_ARGS_show": "", "TF_DATA_DIR": "",
 }  # fmt: skip
 
+# Code in the project can read whatever Terraform sees, so it gets what providers and Terraform itself use, and not
+# the other secrets of this process. The user can add variables by name: see Config.terraform_env.
+_PLAN_ENV = (
+    "AWS_", "GOOGLE_", "CLOUDSDK_", "AZURE_", "ARM_", "TF_TOKEN_", "TF_VAR_",
+    "TF_WORKSPACE", "TF_CLI_CONFIG_FILE", "TF_PLUGIN_CACHE_DIR", "TF_ENCRYPTION", "SSH_AUTH_SOCK",
+)  # fmt: skip
+
 _ACCESS = re.compile(r"iam|policy|role|security_group|firewall|network_acl|nacl|permission|access|_acl\b|kms")
 _STATEFUL = re.compile(
     r"_db_|rds|sql|database|bucket|dynamodb|volume|disk|_efs|filesystem|redis|elasticache|opensearch"
     r"|kms_key|secret|persistent|storage_account|spanner|cosmos|backup|snapshot"
+)
+
+_ENV_HINT = (
+    "If a provider misses its credentials: Terraform sees the variables of AWS, GCP and Azure, and TF_VAR_*. "
+    f"The user can allow another one in their own terminal: {COMMAND} terraform-env add NAME"
 )
 
 Action = Literal["create", "update", "replace", "delete", "import", "forget"]
@@ -150,27 +165,30 @@ def validate(runner: Runner, cache: Path, directory: Path) -> Report:
 
 
 def plan(
-    runner: Runner, directory: Path, environment: str, var_files: list[str], target: Path
+    runner: Runner, directory: Path, environment: str, var_files: list[str], target: Path, extra_env: Sequence[str]
 ) -> tuple[PlanResult, dict[str, Any]]:
-    """Create a plan file at target. Also return what is needed to describe and apply it later."""
+    """Create a plan file at target. Also return what is needed to describe and apply it later.
+
+    extra_env names the variables that the user allowed in addition to the usual credentials.
+    """
     _require_configuration(directory)
     tool = _binary(runner, directory)
     files = [resolve_inside(directory, name) for name in var_files]
-    # Providers need whatever credentials the user has configured, so the environment is passed on.
-    everything = ("",)
+    # Exact names, unlike pass_env. Our own settings win, so none of these can change what runs.
+    env = {**{name: os.environ[name] for name in extra_env if name in os.environ}, **_NEUTRAL}
     init = runner.run(
         tool,
         "init",
         "-input=false",
         "-no-color",
         cwd=directory,
-        env=_NEUTRAL,
+        env=env,
         timeout=_INIT_TIMEOUT,
-        pass_env=everything,
+        pass_env=_PLAN_ENV,
     )
     if not init.ok:
         raise ToolError(f"{tool} init failed. {failure('init', init).detail}")
-    workspace = runner.run(tool, "workspace", "show", cwd=directory, env=_NEUTRAL, pass_env=everything)
+    workspace = runner.run(tool, "workspace", "show", cwd=directory, env=env, pass_env=_PLAN_ENV)
     run = runner.run(
         tool,
         "plan",
@@ -181,13 +199,13 @@ def plan(
         f"-out={target}",
         *(f"-var-file={file}" for file in files),
         cwd=directory,
-        env=_NEUTRAL,
+        env=env,
         timeout=_PLAN_TIMEOUT,
-        pass_env=everything,
+        pass_env=_PLAN_ENV,
     )
     if run.exit_code not in (0, 2):
         target.unlink(missing_ok=True)
-        raise ToolError(f"{tool} plan failed. {failure('plan', run).detail}")
+        raise ToolError(f"{tool} plan failed. {failure('plan', run).detail}\n{_ENV_HINT}")
     target.chmod(0o600)
     try:
         data = read_plan(runner, tool, directory, target)
@@ -215,7 +233,7 @@ def _providers(version: Run) -> str:
 
 def read_plan(runner: Runner, tool: str, directory: Path, file: Path) -> dict[str, Any]:
     """The whole plan, with values that may be secret. It must not leave this process."""
-    show = runner.run(tool, "show", "-json", str(file), cwd=directory, env=_NEUTRAL, pass_env=("",))
+    show = runner.run(tool, "show", "-json", str(file), cwd=directory, env=_NEUTRAL, pass_env=_PLAN_ENV)
     data = parse_json(show)
     if not isinstance(data, dict):
         raise ToolError(f"The plan could not be read. {tail(show)}")

@@ -75,7 +75,9 @@ class Runner:
         pass_env: tuple[str, ...] = (),
         env: dict[str, str] | None = None,
     ) -> Run:
-        """Run a program. pass_env lists the prefixes of variables it may see besides the basics."""
+        """Run a program. It sees the basic variables, and those that start with an entry of pass_env."""
+        if "" in pass_env:
+            raise ValueError("An empty prefix would pass every variable of this process, with its secrets.")
         program = self.find(name)
         if program is None:
             guide = _INSTALL_GUIDES.get(name)

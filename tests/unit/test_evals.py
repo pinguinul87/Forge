@@ -53,10 +53,12 @@ def test_work_done_through_the_server_is_seen(tmp_path: Path, monkeypatch: pytes
         parameters = StdioServerParameters(command=session.command[0], args=session.command[1:], env=session.env)
         seen = ""
         async with Client(stdio_client(parameters)) as client:
+            operation = {}
             for tool, arguments in calls(session):
-                result = await client.call_tool(tool, arguments)
+                result = await client.call_tool(tool, {**operation, **arguments})
                 assert not result.is_error, result.content[0].text
                 seen = str(result.structured_content)
+                operation = operation or {"operation_id": result.structured_content["operation_id"]}
         assert "OOMKilled" in seen
         return "Confirmed: OOMKilled at the limit of 128Mi. Hypothesis: the catalogue cache is new."
 

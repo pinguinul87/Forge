@@ -17,4 +17,4 @@ Copy both files next to the code in `src/app`. Look up the current digest of the
 
 The user ID matches `templates/kubernetes-web-service/TEMPLATE.md`. Health is checked by the platform, so there is no `HEALTHCHECK`.
 
-Check it with `docker_validate`, first without and then with `build`.
+Check it with `docker_validate`, first without and then with `build`, which needs the user's approval.

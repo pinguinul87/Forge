@@ -2,13 +2,14 @@
 
 import json
 import secrets
+import shlex
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from platform_agent import COMMAND
-from platform_agent.security.approvals import Approval, ApprovalError
+from platform_agent.security.approvals import Approval, ApprovalError, fingerprint
 from platform_agent.security.workspace import WorkspaceError, resolve_workspace
 from platform_agent.session import OperationId, Session
 from platform_agent.tools import (
@@ -45,18 +46,25 @@ class ApprovalState(BaseModel):
 def register_tools(session: Session) -> None:
     tool, runner, cache = session.tool, session.runner, session.config.cache_dir
 
-    def approved(directory: str) -> Path:
-        return resolve_workspace(directory, session.approved_workspaces())
+    def approved(directory: str, operation_id: str) -> Path:
+        path = resolve_workspace(directory, session.approved_workspaces())
+        session.require_inside(operation_id, path)
+        return path
+
+    def permission(operation_id: str, scope: str, **request: str) -> str | None:
+        """None when the user approved exactly this. Enforced here, whatever the model says or was told."""
+        approval = session.approvals.permission(operation_id, scope=scope, **request)
+        return None if approval.status == "approved" else _state(approval).next_step
 
     @tool(read_only=False, open_world=True, domain="terraform")
-    def terraform_validate(directory: Directory, operation_id: OperationId = None) -> Report:
+    def terraform_validate(operation_id: OperationId, directory: Directory) -> Report:
         """Check a Terraform or OpenTofu root module: format, validate and TFLint. Uses no cloud credentials.
 
         May download providers, and creates .terraform.lock.hcl if it is missing.
         """
-        path = approved(directory)
+        path = approved(directory, operation_id)
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="terraform_validate",
             domain="terraform",
             input=str(path),
@@ -66,12 +74,12 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=False, open_world=True, domain="terraform")
     def terraform_plan(
+        operation_id: OperationId,
         directory: Directory,
         environment: Annotated[
             str, Field(min_length=1, description="The environment as the user names it, such as staging")
         ],
         var_files: Annotated[list[str] | None, Field(description="Variable files, relative to directory")] = None,
-        operation_id: OperationId = None,
     ) -> terraform.PlanResult:
         """Create a Terraform plan with the user's credentials and summarise it. Nothing is applied.
 
@@ -79,19 +87,20 @@ def register_tools(session: Session) -> None:
         account is active; terraform_validate lists the providers. To have the plan applied, pass its plan_id to
         request_approval.
         """
-        path = approved(directory)
-        target_operation = session.active(operation_id)
-        file = session.ledger.artifact_folder(target_operation) / f"{secrets.token_hex(4)}.tfplan"
+        path = approved(directory, operation_id)
+        file = session.ledger.artifact_folder(operation_id) / f"{secrets.token_hex(4)}.tfplan"
 
         def work() -> terraform.PlanResult:
-            result, detail = terraform.plan(runner, path, environment, var_files or [], file)
+            result, detail = terraform.plan(
+                runner, path, environment, var_files or [], file, session.settings().terraform_env
+            )
             if file.exists():
-                artifact = session.ledger.add_artifact(target_operation, "terraform_plan", file, detail)
+                artifact = session.ledger.add_artifact(operation_id, "terraform_plan", file, detail)
                 result.plan_id = artifact.artifact_id
             return result
 
         return session.perform(
-            target_operation,
+            operation_id,
             tool="terraform_plan",
             domain="terraform",
             input=f"{path} (environment: {environment})",
@@ -104,9 +113,9 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def cost_estimate(
+        operation_id: OperationId,
         plan_id: Annotated[int, Field(description="From terraform_plan, in the same operation")],
         region: Annotated[str, Field(description="AWS region of the resources, such as eu-central-1")],
-        operation_id: OperationId = None,
     ) -> cost.Estimate:
         """Estimate the monthly AWS cost of a Terraform plan, before and after, from public on-demand prices.
 
@@ -114,12 +123,11 @@ def register_tools(session: Session) -> None:
         the total leaves out: always show them to the user together with the total. The first call for a region
         downloads price lists and can take a minute.
         """
-        target_operation = session.active(operation_id)
-        plan = session.approvals.plan_detail(plan_id, target_operation)
-        artifacts = session.ledger.get(target_operation).artifacts
+        plan = session.approvals.plan_detail(plan_id, operation_id)
+        artifacts = session.ledger.get(operation_id).artifacts
         file = next(Path(item.path) for item in artifacts if item.artifact_id == plan_id)
         return session.perform(
-            target_operation,
+            operation_id,
             tool="cost_estimate",
             domain="cloud",
             input=f"plan {plan_id} in {region}",
@@ -129,34 +137,54 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=False, open_world=True, domain="ansible")
     def ansible_validate(
+        operation_id: OperationId,
         directory: Annotated[str, Field(description="Absolute path of the Ansible project")],
         playbook: Annotated[str, Field(description="Relative to directory")],
         inventory: Annotated[str | None, Field(description="Relative to directory")] = None,
         check_limit: Annotated[
             str | None,
             Field(
-                description="Also run check mode against these hosts. This connects to real machines, so ask "
-                "the user first. Start with one host."
+                description="Also run check mode against these hosts. This connects to real machines, so it runs "
+                "only after the user approved it in their terminal. Start with one host."
             ),
         ] = None,
         show_diff: Annotated[
             bool, Field(description="Include file differences, which can contain sensitive content")
         ] = False,
-        operation_id: OperationId = None,
     ) -> Report:
-        """Check an Ansible playbook: syntax and ansible-lint, and optionally check mode on named hosts."""
-        path = approved(directory)
+        """Check an Ansible playbook: syntax and ansible-lint, and optionally check mode on named hosts.
+
+        When check mode still needs approval, its result says what the user has to run. Then repeat the same call.
+        """
+        path = approved(directory, operation_id)
+
+        def permit() -> str | None:
+            call = {"playbook": playbook, "inventory": inventory, "limit": check_limit, "diff": show_diff}
+            command = ["ansible-playbook", "-i", str(inventory), "--check", *(["--diff"] if show_diff else [])]
+            return permission(
+                operation_id,
+                fingerprint(path, tool="ansible check mode", **call),
+                action=f"Run {playbook} in check mode on {check_limit}",
+                environment=str(check_limit),
+                command=f"cd {shlex.quote(str(path))} && {shlex.join([*command, f'--limit={check_limit}', playbook])}",
+                impact="Signs in to these hosts with your credentials and runs Ansible modules there. Modules should "
+                "only report what they would change, but a module can ignore that. Plugins and lookups of the project "
+                "run on this machine.",
+                rollback="Check mode is meant to change nothing, so nothing is undone automatically.",
+            )
+
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="ansible_validate",
             domain="ansible",
             input=f"{path}/{playbook}" + (f" check mode on {check_limit}" if check_limit else ""),
-            work=lambda: ansible.validate(runner, cache, path, playbook, inventory, check_limit, show_diff),
+            work=lambda: ansible.validate(runner, cache, path, playbook, inventory, check_limit, show_diff, permit),
             describe=lambda report: (summarize(report), [check_limit] if check_limit else []),
         )
 
     @tool(read_only=True, open_world=True, domain="kubernetes")
     def kubernetes_inspect(
+        operation_id: OperationId,
         action: Annotated[
             kubernetes.Action, Field(description="Use contexts first, to see which clusters are configured")
         ],
@@ -169,14 +197,13 @@ def register_tools(session: Session) -> None:
         previous: Annotated[bool, Field(description="Logs of the previous, crashed container")] = False,
         since: Annotated[str | None, Field(description="Log period, such as 30m")] = None,
         tail_lines: Annotated[int, Field(ge=1, le=1000)] = 200,
-        operation_id: OperationId = None,
     ) -> kubernetes.Inspection:
         """Read from a Kubernetes cluster: get, describe, logs, events, rollout status. Secrets are refused.
 
         A single named object is returned as YAML, several as a table.
         """
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="kubernetes_inspect",
             domain="kubernetes",
             input=" ".join(filter(None, [action, context, namespace, kind, name, selector])),
@@ -198,10 +225,10 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="sre")
     def kubernetes_reliability(
+        operation_id: OperationId,
         directory: Annotated[str | None, Field(description="Manifests to review, in an approved workspace")] = None,
         context: Annotated[str | None, Field(description="Or a cluster context, together with namespace")] = None,
         namespace: str | None = None,
-        operation_id: OperationId = None,
     ) -> Report:
         """Review Kubernetes workloads for single points of failure: replicas, probes, resources, disruption budgets.
 
@@ -213,10 +240,10 @@ def register_tools(session: Session) -> None:
         def work() -> Report:
             if context and namespace:
                 return reliability.review_cluster(runner, context, namespace)
-            return reliability.review_directory(approved(str(directory)))
+            return reliability.review_directory(approved(str(directory), operation_id))
 
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="kubernetes_reliability",
             domain="sre",
             input=directory or f"{context}/{namespace}",
@@ -226,12 +253,12 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def aws_identity(
+        operation_id: OperationId,
         profile: Annotated[str | None, Field(description="Leave out to list the configured profiles")] = None,
-        operation_id: OperationId = None,
     ) -> aws.Identity:
         """Show which AWS account, principal and region a CLI profile uses. Do this before any other AWS work."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="aws_identity",
             domain="cloud",
             input=profile or "list profiles",
@@ -244,6 +271,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def aws_inspect(
+        operation_id: OperationId,
         profile: Annotated[str, Field(description="Checked before with aws_identity")],
         service: Annotated[str, Field(description="As in the AWS CLI, such as ec2, elbv2, s3api, logs, cloudtrail")],
         operation: Annotated[str, Field(description="As in the AWS CLI, such as describe-instances")],
@@ -253,7 +281,6 @@ def register_tools(session: Session) -> None:
         ] = None,
         region: Annotated[str | None, Field(description="Defaults to the region of the profile")] = None,
         query: Annotated[str | None, Field(description="JMESPath to select only the fields you need")] = None,
-        operation_id: OperationId = None,
     ) -> aws.AwsResult:
         """Read AWS configuration, metrics, events or logs with the AWS CLI. One page is returned, as YAML.
 
@@ -261,7 +288,7 @@ def register_tools(session: Session) -> None:
         For recent changes use cloudtrail lookup-events with a StartTime.
         """
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="aws_inspect",
             domain="cloud",
             input=f"{service} {operation} {json.dumps(parameters or {})}" + (f" query {query}" if query else ""),
@@ -271,13 +298,13 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def gcp_identity(
+        operation_id: OperationId,
         configuration: Annotated[str | None, Field(description="Leave out to list the gcloud configurations")] = None,
         project: Annotated[str | None, Field(description="Defaults to the project of the configuration")] = None,
-        operation_id: OperationId = None,
     ) -> gcp.Identity:
         """Show which GCP account and project a gcloud configuration uses. Do this before any other GCP work."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="gcp_identity",
             domain="cloud",
             input=f"{configuration or 'list configurations'} {project or ''}".strip(),
@@ -290,6 +317,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def gcp_inspect(
+        operation_id: OperationId,
         configuration: Annotated[str, Field(description="Checked before with gcp_identity")],
         project: Annotated[str, Field(description="Project ID, checked before with gcp_identity")],
         resource: Annotated[str, Field(description="As in gcloud, such as compute instances, or run services")],
@@ -299,14 +327,13 @@ def register_tools(session: Session) -> None:
             dict[str, str] | None, Field(description='Without dashes, such as {"region": "europe-west3"}')
         ] = None,
         query: Annotated[str | None, Field(description="JMESPath to select only the fields you need")] = None,
-        operation_id: OperationId = None,
     ) -> clouds.CloudResult:
         """Read GCP configuration with gcloud, as YAML.
 
         Only listed resources can be read. Environment variable values, instance metadata and keys are hidden.
         """
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="gcp_inspect",
             domain="cloud",
             input=f"{resource} {action} {name or ''} {json.dumps(options or {})}"
@@ -317,6 +344,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="observability")
     def gcp_logs(
+        operation_id: OperationId,
         configuration: Annotated[str, Field(description="Checked before with gcp_identity")],
         project: Annotated[str, Field(description="Project ID, checked before with gcp_identity")],
         filter: Annotated[
@@ -325,11 +353,10 @@ def register_tools(session: Session) -> None:
         since: Annotated[str, Field(description="How far back, such as 30m, 6h or 2d")] = "1h",
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
         query: Annotated[str | None, Field(description="JMESPath to select only the fields you need")] = None,
-        operation_id: OperationId = None,
     ) -> clouds.CloudResult:
         """Read entries from Cloud Logging, newest first. For recent changes, filter on logName:"cloudaudit"."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="gcp_logs",
             domain="observability",
             input=f"{filter} since {since}" + (f" query {query}" if query else ""),
@@ -339,12 +366,12 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def azure_identity(
+        operation_id: OperationId,
         subscription: Annotated[str | None, Field(description="Name or ID. Leave out to list them")] = None,
-        operation_id: OperationId = None,
     ) -> azure.Identity:
         """Show which Azure subscriptions the user can use, and check one. Do this before any other Azure work."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="azure_identity",
             domain="cloud",
             input=subscription or "list subscriptions",
@@ -357,6 +384,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="cloud")
     def azure_inspect(
+        operation_id: OperationId,
         subscription: Annotated[str, Field(description="Name or ID, checked before with azure_identity")],
         resource: Annotated[str, Field(description="As in az, such as aks, network nsg, or monitor activity-log")],
         action: Annotated[str, Field(description="list or show")],
@@ -366,7 +394,6 @@ def register_tools(session: Session) -> None:
             Field(description='Without dashes, such as {"resource-group": "shop"}. show usually needs resource-group'),
         ] = None,
         query: Annotated[str | None, Field(description="JMESPath to select only the fields you need")] = None,
-        operation_id: OperationId = None,
     ) -> clouds.CloudResult:
         """Read Azure configuration, metrics or the activity log with the az CLI, as YAML.
 
@@ -374,7 +401,7 @@ def register_tools(session: Session) -> None:
         For recent changes use monitor activity-log with an offset, such as 6h.
         """
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="azure_inspect",
             domain="cloud",
             input=f"{resource} {action} {name or ''} {json.dumps(options or {})}"
@@ -385,6 +412,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="observability")
     def prometheus_query(
+        operation_id: OperationId,
         source: PrometheusSource,
         query: Annotated[str, Field(min_length=1, max_length=4000, description="PromQL")],
         start: Annotated[
@@ -395,7 +423,6 @@ def register_tools(session: Session) -> None:
         step_seconds: Annotated[
             int | None, Field(ge=1, description="Leave out to get about 60 points for any range")
         ] = None,
-        operation_id: OperationId = None,
     ) -> prometheus.QueryResult:
         """Run a PromQL query, over a range of up to 31 days or at one moment.
 
@@ -403,7 +430,7 @@ def register_tools(session: Session) -> None:
         healthy period of the same length.
         """
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="prometheus_query",
             domain="observability",
             input=f"{query} from {start or 'one moment'} to {end}",
@@ -413,16 +440,16 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="observability")
     def prometheus_inspect(
+        operation_id: OperationId,
         source: PrometheusSource,
         subject: Annotated[
             prometheus.Subject, Field(description="Current scrape targets, active alerts, rules, or metric names")
         ],
         match: Annotated[str | None, Field(description="Keep only entries that contain this text")] = None,
-        operation_id: OperationId = None,
     ) -> prometheus.Listing:
         """List what Prometheus scrapes, which alerts are active, which rules exist, or which metrics it has."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="prometheus_inspect",
             domain="observability",
             input=f"{subject}" + (f" matching {match}" if match else ""),
@@ -432,6 +459,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="sre")
     def error_budget(
+        operation_id: OperationId,
         source: PrometheusSource,
         total: Annotated[str, Field(description="Counter of all valid events, such as http_requests_total{job='api'}")],
         objective_percent: Annotated[
@@ -442,11 +470,10 @@ def register_tools(session: Session) -> None:
             str | None, Field(description="Counter of good events, such as a latency histogram bucket")
         ] = None,
         window_days: Annotated[int, Field(ge=1, le=90)] = 30,
-        operation_id: OperationId = None,
     ) -> prometheus.ErrorBudget:
         """Measure an SLO: how much of its error budget is consumed, and how fast it is burning now."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="error_budget",
             domain="sre",
             input=f"{objective_percent}% over {window_days} days, total {total}, "
@@ -459,6 +486,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="observability")
     def splunk_search(
+        operation_id: OperationId,
         source: Annotated[str, Field(description="Name of a configured Splunk source")],
         search: Annotated[
             str, Field(min_length=1, max_length=8000, description="SPL that names an index. Aggregate where possible.")
@@ -466,11 +494,10 @@ def register_tools(session: Session) -> None:
         start: Start,
         end: End = "now",
         limit: Annotated[int, Field(ge=1, le=500)] = 50,
-        operation_id: OperationId = None,
     ) -> splunk.SearchResult:
         """Search Splunk over at most 7 days. Only commands known to read are allowed, and no macros."""
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="splunk_search",
             domain="observability",
             input=f"{search} from {start} to {end}",
@@ -480,28 +507,48 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=False, open_world=True, domain="docker")
     def docker_validate(
+        operation_id: OperationId,
         directory: Annotated[str, Field(description="Absolute path of the build context")],
         dockerfile: Annotated[str, Field(description="Relative to directory")] = "Dockerfile",
         build: Annotated[
-            bool, Field(description="Build, inspect and scan the image. This runs the Dockerfile's commands.")
+            bool,
+            Field(
+                description="Build, inspect and scan the image. This runs the Dockerfile's commands, so it runs only "
+                "after the user approved it in their terminal."
+            ),
         ] = False,
         platform: Annotated[str | None, Field(description="For example: linux/amd64")] = None,
-        operation_id: OperationId = None,
     ) -> Report:
-        """Check a Dockerfile with Hadolint. Optionally build it locally, inspect it and scan it. Never pushes."""
-        path = approved(directory)
-        target_operation = session.active(operation_id)
-        tag = f"platform-agent/{target_operation}:{secrets.token_hex(3)}"
+        """Check a Dockerfile with Hadolint. Optionally build it locally, inspect it and scan it. Never pushes.
+
+        When the build still needs approval, its result says what the user has to run. Then repeat the same call.
+        """
+        path = approved(directory, operation_id)
+        tag = f"platform-agent/{operation_id}:{secrets.token_hex(3)}"
         images: list[str] = []
 
+        def permit(context: str) -> str | None:
+            call = {"dockerfile": dockerfile, "platform": platform, "context": context}
+            options = [f"--file={dockerfile}", *([f"--platform={platform}"] if platform else [])]
+            return permission(
+                operation_id,
+                fingerprint(path, tool="docker build", **call),
+                action=f"Build {dockerfile} in {path}",
+                environment=context,
+                command=f"cd {shlex.quote(str(path))} && {shlex.join(['docker', 'build', '--pull', *options, '.'])}",
+                impact="Runs the commands of the Dockerfile and downloads what they ask for, with the network access "
+                "of your Docker engine. The files of this directory are sent to that engine.",
+                rollback="The image stays in the Docker engine until it is removed with docker image rm.",
+            )
+
         def work() -> Report:
-            report, image = docker.validate(runner, cache, path, dockerfile, build, platform, tag)
+            report, image = docker.validate(runner, cache, path, dockerfile, build, platform, tag, permit)
             if image:
                 images.extend([tag, image])
             return report
 
         return session.perform(
-            target_operation,
+            operation_id,
             tool="docker_validate",
             domain="docker",
             input=f"{path}/{dockerfile}" + (" with build" if build else ""),
@@ -511,9 +558,9 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=True, open_world=True, domain="security")
     def security_scan(
+        operation_id: OperationId,
         directory: Annotated[str | None, Field(description="Absolute path inside an approved workspace")] = None,
         image: Annotated[str | None, Field(description="An image in the local Docker engine")] = None,
-        operation_id: OperationId = None,
     ) -> Report:
         """Scan a directory, or a local image, for leaked secrets, vulnerable packages and misconfiguration.
 
@@ -528,10 +575,10 @@ def register_tools(session: Session) -> None:
             if image is not None:
                 check, findings = security.scan_image(runner, cache, image)
                 return build_report([check], findings)
-            return security.scan_directory(runner, cache, approved(str(directory)))
+            return security.scan_directory(runner, cache, approved(str(directory), operation_id))
 
         return session.perform(
-            session.active(operation_id),
+            operation_id,
             tool="security_scan",
             domain="security",
             input=str(directory or image),
@@ -541,6 +588,7 @@ def register_tools(session: Session) -> None:
 
     @tool(read_only=False)
     def request_approval(
+        operation_id: OperationId,
         impact: Annotated[str, Field(description="What changes, who is affected, and what could go wrong")],
         rollback: Annotated[str, Field(description="How to undo it, or why it cannot be undone")],
         plan_id: Annotated[
@@ -553,20 +601,18 @@ def register_tools(session: Session) -> None:
             str | None, Field(description="Required without plan_id. The exact command the user would run.")
         ] = None,
         risk: Annotated[Literal["R2", "R3"], Field(description="See references/operation-risk-levels.md")] = "R3",
-        operation_id: OperationId = None,
     ) -> ApprovalState:
         """Ask the user to approve one exact action. The user decides in their own terminal, not in this chat."""
-        target = session.active(operation_id)
         if plan_id is not None:
             if action or environment or command:
                 raise ApprovalError("With plan_id, leave out action, environment and command.")
-            plan = session.approvals.plan_detail(plan_id, target)
+            plan = session.approvals.plan_detail(plan_id, operation_id)
             action, environment = f"Apply Terraform plan {plan_id}: {plan['summary']}", plan["environment"]
             command, risk = plan["command"], plan["risk"]
         if not (action and environment and command):
             raise ApprovalError("Pass plan_id, or all of action, environment and command.")
         approval = session.approvals.request(
-            target,
+            operation_id,
             action=action,
             environment=environment,
             command=command,
@@ -584,10 +630,14 @@ def register_tools(session: Session) -> None:
 
 
 def _state(approval: Approval) -> ApprovalState:
+    server = approval.run_by == "server"
     steps = {
         "pending": "Not approved yet. Ask the user to review it by running this in their own terminal: "
-        f"{COMMAND} approve {approval.approval_id}",
-        "approved": "Approved. The user runs the command shown in their terminal. This server does not run it. "
+        f"{COMMAND} approve {approval.approval_id}"
+        + (" and then repeat the same call. Changing its files or arguments ends the approval." * server),
+        "approved": "Approved. Repeat the same call."
+        if server
+        else "Approved. The user runs the command shown in their terminal. This server does not run it. "
         "Ask for the result, then record it with agent_record_event and reported_by human.",
         "denied": "Denied. Do not carry out this action. Ask the user what should change.",
         "expired": "Expired. If it is still needed, check that nothing has changed and request approval again.",

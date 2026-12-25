@@ -4,7 +4,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 # The full path, because the command is not on the user's PATH.
 EXECUTABLE = str(Path(sys.executable).parent / "platform-agent")

@@ -4,6 +4,8 @@ import pytest
 
 from platform_agent.security.redaction import redact, redact_value
 
+pytestmark = pytest.mark.security
+
 # Built from pieces so that secret scanners do not flag this repository.
 AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 GITHUB = "ghp_" + "a1B2" * 9

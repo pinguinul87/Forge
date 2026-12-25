@@ -6,6 +6,8 @@ import pytest
 
 from platform_agent.knowledge import Knowledge, KnowledgeError, masked_lines, review_runbook
 
+pytestmark = pytest.mark.security
+
 GOOD = """---
 name: queue-backlog
 description: Checkout queue backlog after a deploy, with ConsumerTimeout in the logs

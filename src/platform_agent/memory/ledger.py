@@ -295,6 +295,10 @@ class Ledger:
         with self._connect() as db:
             self._open_row(db, operation_id)
 
+    def open_workspace(self, operation_id: str) -> Path:
+        with self._connect() as db:
+            return Path(self._open_row(db, operation_id)["workspace"])
+
     def is_tracking_files(self, operation_id: str) -> bool:
         with self._connect() as db:
             return bool(self._row(db, operation_id)["files_tracked"])
@@ -347,7 +351,7 @@ class Ledger:
             "SELECT * FROM operations WHERE operation_id = ?", (operation_id,)
         ).fetchone()
         if row is None:
-            raise LedgerError(f"No operation with ID {operation_id!r}.")
+            raise LedgerError(f"No operation with ID {operation_id!r}. agent_start_operation returns the ID to use.")
         return row
 
     def _open_row(self, db: sqlite3.Connection, operation_id: str) -> sqlite3.Row:

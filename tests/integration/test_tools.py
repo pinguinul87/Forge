@@ -144,13 +144,26 @@ class TestAnsible:
         )
         return workspace
 
-    async def test_check_mode_predicts_without_changing(self, agent, project: Path) -> None:
+    async def test_check_mode_predicts_without_changing(self, agent, project: Path, approve) -> None:
         arguments = {"directory": str(project), "playbook": "site.yml", "inventory": "hosts.ini"}
+        waiting = await agent("ansible_validate", **arguments, check_limit="web01")
+        assert checks(waiting) == {"syntax": "passed", "ansible-lint": "passed", "check mode": "skipped"}
+        approve()
         report = await agent("ansible_validate", **arguments, check_limit="web01")
         assert checks(report) == {"syntax": "passed", "ansible-lint": "passed", "check mode": "passed"}
         assert "changed=1" in report["checks"][-1]["detail"]
         assert any("web01" in note for note in report["notes"])
         assert not (project / "motd").exists()
+
+    async def test_inventory_script_does_not_run_without_approval(self, agent, project: Path) -> None:
+        script = project / "inventory.sh"
+        script.write_text(f"#!/bin/sh\ntouch {project}/ran\necho '{{}}'\n")
+        script.chmod(0o755)
+        for limit in (None, "web01"):
+            arguments = {"directory": str(project), "playbook": "site.yml", "inventory": "inventory.sh"}
+            report = await agent("ansible_validate", **arguments, check_limit=limit)
+            assert checks(report)["syntax"] == "passed"
+        assert not (project / "ran").exists()
 
     async def test_lint_and_syntax_problems(self, agent, project: Path) -> None:
         (project / "bad.yml").write_text("- hosts: web\n  tasks:\n    - shell: echo hi\n")
