@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 LEAKED = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"  # The example key from Stripe's documentation.
+DELETED = "ghp_" + "Xk29dLmQ7vRt5Yb1Nc8Wz3Hs6Gf4Jp0AeUiO"  # Made up. Only an old commit still has it.
 
 TERRAFORM = """\
 terraform {

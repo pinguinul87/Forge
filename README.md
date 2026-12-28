@@ -54,7 +54,7 @@ Restart your AI client, open your project and ask:
 | `ansible_validate` | Syntax and lint. Check mode on hosts you name, after your approval. | ansible-core, ansible-lint |
 | `kubernetes_inspect` | Read objects, logs and events from a named context. Refuses Secrets. | kubectl |
 | `docker_validate` | Lint a Dockerfile. Build, inspect and scan the image, after your approval. | Docker, Hadolint, Trivy |
-| `security_scan` | Leaked secrets, vulnerable packages, misconfiguration, shell scripts | Gitleaks, Trivy, Hadolint, ShellCheck |
+| `security_scan` | Leaked secrets, also in the Git history, vulnerable packages, misconfiguration, shell scripts | Gitleaks, Trivy, Hadolint, ShellCheck |
 | `kubernetes_reliability` | Single points of failure in manifests or a live namespace, and pods that are failing now | kubectl for clusters |
 | `aws_identity`, `aws_inspect` | Which account a profile uses. Read configuration, CloudTrail, metrics and logs. | AWS CLI v2 |
 | `gcp_identity`, `gcp_inspect`, `gcp_logs` | Which project a configuration uses. Read configuration and Cloud Logging. | gcloud |

@@ -593,8 +593,9 @@ def register_tools(session: Session) -> None:
     ) -> Report:
         """Scan a directory, or a local image, for leaked secrets, vulnerable packages and misconfiguration.
 
-        Covers Terraform, Kubernetes, Dockerfiles, Helm, dependencies and shell scripts. Secret values are
-        never returned. Checks whose scanner is not installed are listed as skipped.
+        Covers Terraform, Kubernetes, Dockerfiles, Helm, dependencies and shell scripts. Secrets are also searched in
+        the Git history: every branch, tag and stash of the local copy. Secret values are never returned.
+        Checks whose scanner is not installed are listed as skipped.
         Scanners recognise known token formats, and can miss simple passwords, so also read configuration files.
         """
         if (directory is None) == (image is None):

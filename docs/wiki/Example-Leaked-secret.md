@@ -33,13 +33,7 @@ It also separated the blocker from the rest: old dependencies, a container that 
 > - **History:** I didn't run a dedicated history scan. The reflog and object files show just the one commit.
 > - **Outside this folder:** I didn't look at any hosted copy, forks, CI logs, pushed images or Stripe logs. […]
 
-The first point is a limit of Forge: `security_scan` reads the files as they are now, not the Git history. Before you publish a repository, scan the history too, in your own terminal:
-
-```bash
-gitleaks git --redact .
-```
-
-If your terminal does not find `gitleaks`, see [Troubleshooting](Troubleshooting#terraform-command-not-found): the same fix applies.
+The first point was a limit of Forge at the time. Since version 0.7.0, `security_scan` also checks the Git history: every branch, tag and stash in your copy. A key that was deleted later is reported with its file and the commit that added it, and never with its value. If your copy is a shallow clone, the scan says that older commits were not checked.
 
 ## Try it on yours
 

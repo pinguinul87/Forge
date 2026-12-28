@@ -17,7 +17,7 @@ description: Respond to a leaked credential, such as an API key, token, password
 
 ## Read-only checks
 
-1. Where it is: `security_scan`, and `gitleaks git --redact` for the history. Check forks, CI logs, images and artifacts.
+1. Where it is: `security_scan` checks the files and the Git history. Check forks, CI logs, images and artifacts.
 2. Since when, and who could read it. Anything that was ever public counts as copied.
 3. What it can do: for AWS, `iam get-user` and its policies through `aws_inspect`.
 4. Whether it was used: `cloudtrail lookup-events` by `AccessKeyId`, or the audit log of the provider. Look for new users, keys, roles and machines, in all regions.
@@ -55,5 +55,5 @@ A disabled key can be enabled again if something critical fails and nobody misus
 ## Verification
 
 - The old credential is refused when its owner tries it.
-- `security_scan` is clean, and the services work with the new credential.
+- `security_scan` finds no key in the files, and the services work with the new credential. The history check keeps failing until the history is rewritten, or the owner lists the dead key in `.gitleaksignore` as `commit:file:rule:line`.
 - The timeline is recorded without the value, and a person decides whether anyone must be notified.

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ai-platform-engineering-agent"
-version = "0.6.1"
+version = "0.7.0"
 description = "A local MCP server that gives any AI coding client platform engineering skills, runbooks, guardrails and a persistent operations ledger."
 readme = "README.md"
 license = "MIT"

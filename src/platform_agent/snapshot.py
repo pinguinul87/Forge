@@ -62,14 +62,18 @@ def compare(workspace: Path, before: Snapshot, after: Snapshot) -> list[FileChan
 
 def git_info(workspace: Path) -> GitInfo:
     return GitInfo(
-        repository=_git(workspace, "config", "--get", "remote.origin.url"),
-        branch=_git(workspace, "symbolic-ref", "--short", "-q", "HEAD"),
-        commit=_git(workspace, "rev-parse", "--verify", "-q", "HEAD"),
+        repository=git(workspace, "config", "--get", "remote.origin.url") or None,
+        branch=git(workspace, "symbolic-ref", "--short", "-q", "HEAD") or None,
+        commit=git(workspace, "rev-parse", "--verify", "-q", "HEAD") or None,
     )
 
 
-def _git(workspace: Path, *args: str) -> str | None:
-    # The repository is untrusted: its own configuration must not be able to start programs.
+def git(workspace: Path, *args: str) -> str | None:
+    """Ask Git about a repository. Returns None when it fails.
+
+    The repository is untrusted, and its own configuration must not be able to start programs. That holds for
+    commands that only list things. Commands that show changes, such as log -p, can start many more.
+    """
     command = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args]
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment["GIT_OPTIONAL_LOCKS"] = "0"
@@ -85,13 +89,13 @@ def _git(workspace: Path, *args: str) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return os.fsdecode(result.stdout).strip("\n") or None
+    return os.fsdecode(result.stdout).strip("\n")
 
 
 def _git_files(workspace: Path) -> list[str] | None:
-    if _git(workspace, "rev-parse", "--is-inside-work-tree") != "true":
+    if git(workspace, "rev-parse", "--is-inside-work-tree") != "true":
         return None
-    listing = _git(workspace, "ls-files", "-z", "--cached", "--others", "--exclude-standard") or ""
+    listing = git(workspace, "ls-files", "-z", "--cached", "--others", "--exclude-standard") or ""
     return list(dict.fromkeys(path for path in listing.split("\0") if path))
 
 

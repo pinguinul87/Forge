@@ -252,7 +252,8 @@ class TestSecurityScan:
         )
         report = await agent("security_scan", directory=str(workspace))
         assert token not in json.dumps(report)
-        assert set(checks(report).values()) == {"failed"}
+        assert checks(report)["gitleaks history"] == "skipped", "there is no Git repository"
+        assert {status for name, status in checks(report).items() if name != "gitleaks history"} == {"failed"}
         found = {(finding["source"], finding["location"]) for finding in report["findings"]}
         assert {("gitleaks", "app.conf:1"), ("hadolint", "Dockerfile:1"), ("shellcheck", "run.sh:2")} <= found
         assert any(source == "trivy" and location.startswith("main.tf") for source, location in found)
@@ -276,6 +277,157 @@ class TestSecurityScan:
         report = await agent("security_scan", directory=str(workspace))
         assert report["passed"]
         assert report["findings"] == []
+
+
+class TestGitHistory:
+    TOKEN = "ghp_" + "Xk29dLmQ7vRt5Yb1Nc8Wz3Hs6Gf4Jp0AeUiO"
+
+    @pytest.fixture
+    def leaked(self, workspace: Path, git) -> Path:
+        """A repository whose files are clean now, with a key in its first commit."""
+        git(workspace, "init", "-q")
+        self.commit(git, workspace, "app.conf", f'token = "{self.TOKEN}"\n')
+        self.commit(git, workspace, "app.conf", "token = from the environment\n")
+        return workspace
+
+    @staticmethod
+    def commit(git, repository: Path, name: str, text: str) -> None:
+        (repository / name).parent.mkdir(parents=True, exist_ok=True)
+        (repository / name).write_text(text)
+        git(repository, "add", "-A")
+        git(repository, "commit", "-q", "-m", "change")
+
+    async def test_finds_a_deleted_secret_and_names_the_commit_without_its_value(self, agent, leaked: Path) -> None:
+        report = await agent("security_scan", directory=str(leaked))
+        first = subprocess.run(
+            ["git", "rev-list", "--max-parents=0", "HEAD"], cwd=leaked, check=True, capture_output=True, text=True
+        ).stdout[:12]
+        assert checks(report)["gitleaks"] == "passed"
+        assert checks(report)["gitleaks history"] == "failed"
+        assert not report["passed"]
+        [finding] = report["findings"]
+        assert finding["location"] == f"app.conf:1 in commit {first}"
+        assert finding["severity"] == "critical"
+        assert self.TOKEN not in json.dumps(report)
+
+    async def test_newer_hash_format_and_a_commit_on_no_branch(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q", "-b", "main", "--object-format=sha256")
+        self.commit(git, workspace, "README.md", "hello\n")
+        git(workspace, "checkout", "-q", "--detach")
+        self.commit(git, workspace, "app.conf", f'token = "{self.TOKEN}"\n')
+        self.commit(git, workspace, "app.conf", "clean\n")
+        assert checks(await agent("security_scan", directory=str(workspace)))["gitleaks history"] == "failed"
+
+    async def test_clean_history_passes(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q")
+        self.commit(git, workspace, "README.md", "hello\n")
+        report = await agent("security_scan", directory=str(workspace))
+        assert checks(report)["gitleaks history"] == "passed"
+        assert report["passed"]
+
+    async def test_repository_without_commits_is_skipped(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q")
+        assert checks(await agent("security_scan", directory=str(workspace)))["gitleaks history"] == "skipped"
+
+    async def test_covers_other_branches_and_the_stash(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q", "-b", "main")
+        self.commit(git, workspace, "README.md", "hello\n")
+        git(workspace, "checkout", "-q", "-b", "other")
+        self.commit(git, workspace, "branch.conf", f'token = "{self.TOKEN}"\n')
+        git(workspace, "checkout", "-q", "main")
+        (workspace / "README.md").write_text(f'token = "{self.TOKEN}"\n')
+        git(workspace, "stash")
+        report = await agent("security_scan", directory=str(workspace))
+        assert {finding["location"].split(":")[0] for finding in report["findings"]} == {"branch.conf", "README.md"}
+
+    async def test_covers_what_a_merge_commit_adds(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q", "-b", "main")
+        self.commit(git, workspace, "README.md", "hello\n")
+        git(workspace, "checkout", "-q", "-b", "other")
+        self.commit(git, workspace, "other.txt", "other\n")
+        git(workspace, "checkout", "-q", "main")
+        git(workspace, "merge", "-q", "--no-ff", "--no-commit", "other")
+        self.commit(git, workspace, "app.conf", f'token = "{self.TOKEN}"\n')
+        self.commit(git, workspace, "app.conf", "clean\n")
+        [finding] = (await agent("security_scan", directory=str(workspace)))["findings"]
+        assert finding["location"].startswith("app.conf:1 in commit ")
+
+    async def test_many_leaks_in_one_file_are_one_finding(self, agent, leaked: Path, git) -> None:
+        for number in range(3):
+            self.commit(git, leaked, "app.conf", f'{number}\ntoken = "{self.TOKEN}"\n')
+            self.commit(git, leaked, "app.conf", "clean\n")
+        [finding] = (await agent("security_scan", directory=str(leaked)))["findings"]
+        assert "4 matches" in finding["message"]
+
+    async def test_subdirectory_reports_only_its_own_files(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q")
+        for name in ("my apps/ășa/app.conf", "outside.conf"):
+            self.commit(git, workspace, name, f'token = "{self.TOKEN}"\n')
+            self.commit(git, workspace, name, "clean\n")
+        report = await agent("security_scan", directory=str(workspace / "my apps/ășa"))
+        assert [finding["location"].split(" ")[0] for finding in report["findings"]] == ["app.conf:1"]
+
+    async def test_worktree_has_the_history_of_its_repository(self, agent, leaked: Path, git) -> None:
+        git(leaked, "worktree", "add", "-q", "tree")
+        assert checks(await agent("security_scan", directory=str(leaked / "tree")))["gitleaks history"] == "failed"
+
+    async def test_shallow_clone_says_what_was_not_checked(self, agent, leaked: Path, git) -> None:
+        git(leaked, "clone", "-q", "--depth=1", leaked.as_uri(), "copy")
+        report = await agent("security_scan", directory=str(leaked / "copy"))
+        assert checks(report)["gitleaks history"] == "passed"
+        assert any("shallow" in note for note in report["notes"])
+
+    async def test_damaged_history_is_an_error_and_not_a_pass(self, agent, leaked: Path) -> None:
+        blob = subprocess.run(
+            ["git", "rev-parse", "HEAD~1:app.conf"], cwd=leaked, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        (leaked / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        report = await agent("security_scan", directory=str(leaked))
+        assert checks(report)["gitleaks history"] == "error"
+        assert not report["passed"]
+
+    async def test_repository_git_cannot_read_is_an_error(self, agent, workspace: Path) -> None:
+        (workspace / ".git").write_text("gitdir: /nowhere\n")
+        assert checks(await agent("security_scan", directory=str(workspace)))["gitleaks history"] == "error"
+
+    async def test_unreadable_list_of_branches_is_an_error(self, agent, workspace: Path, git) -> None:
+        git(workspace, "init", "-q")
+        self.commit(git, workspace, "README.md", "hello\n")
+        git(workspace, "checkout", "-q", "--detach")
+        (workspace / ".git/packed-refs").write_text("damaged\n")
+        assert checks(await agent("security_scan", directory=str(workspace)))["gitleaks history"] == "error"
+
+    async def test_ignore_file_applies_and_is_mentioned(self, agent, leaked: Path) -> None:
+        first = subprocess.run(
+            ["git", "rev-list", "--max-parents=0", "HEAD"], cwd=leaked, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        (leaked / ".gitleaksignore").write_text(f"{first}:app.conf:github-pat:1\n")
+        report = await agent("security_scan", directory=str(leaked))
+        assert checks(report)["gitleaks history"] == "passed"
+        assert any(".gitleaksignore" in note for note in report["notes"])
+
+    @pytest.mark.security
+    async def test_repository_cannot_run_programs_or_hide_its_history(self, agent, leaked: Path, git) -> None:
+        marker = leaked.parent / "pwned"
+        program = leaked.parent / "program.sh"
+        program.write_text(f'#!/bin/sh\necho "$0 $*" >> {marker}\ncat "$1"\n')
+        program.chmod(0o755)
+        for key in ("diff.x.textconv", "diff.x.command", "diff.external", "core.pager", "gpg.program",
+                    "core.fsmonitor", "core.sshCommand"):  # fmt: skip
+            git(leaked, "config", key, str(program))
+        git(leaked, "config", "log.showSignature", "true")
+        git(leaked, "config", "format.pretty", "%G? %s")
+        git(leaked, "config", "diff.noprefix", "true")
+        (leaked / ".git/info/attributes").write_text("*.conf diff=x\n")
+        # Without this, the test could pass because the trap itself does not work.
+        subprocess.run(["git", "log", "-p"], cwd=leaked, check=True, capture_output=True)
+        assert marker.exists()
+        marker.unlink()
+        assert checks(await agent("security_scan", directory=str(leaked)))["gitleaks history"] == "failed"
+        assert not marker.exists()
+
+        (leaked / ".git/info/attributes").write_text("*.conf -diff\n")
+        assert checks(await agent("security_scan", directory=str(leaked)))["gitleaks history"] == "failed"
 
 
 async def test_dockerfile_is_linted_without_building(agent, workspace: Path) -> None:
